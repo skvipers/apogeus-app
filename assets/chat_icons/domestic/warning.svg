@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <title>Внимание</title>
+  <g fill="none" stroke="#30312D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10.6 4.5a1.6 1.6 0 0 1 2.8 0l7.2 13A1.7 1.7 0 0 1 19 20H5a1.7 1.7 0 0 1-1.6-2.5z"/>
+    <path d="M12 9v4" stroke="#AB501B"/>
+    <circle cx="12" cy="16.5" r="1.2" fill="#AB501B" stroke="none"/>
+  </g>
+</svg>

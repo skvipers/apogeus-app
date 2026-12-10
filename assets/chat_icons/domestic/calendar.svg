@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <title>Календарь</title>
+  <g fill="none" stroke="#30312D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3.5" y="5.5" width="17" height="15" rx="2"/>
+    <path d="M4 10h16M8 3v4m8-4v4"/>
+    <path d="M8 13h5v4H8z" fill="#285E78" stroke="none"/>
+  </g>
+</svg>

@@ -1,0 +1,79 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+android {
+    namespace = "app.apogeus.apogeus_app"
+    compileSdk = 35
+    ndkVersion = flutter.ndkVersion
+    externalNativeBuild {
+        cmake {
+            path file("../../native/vad/CMakeLists.txt")
+            version "3.22.1"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        applicationId = "app.apogeus.apogeus_app"
+        // You can update the following values to match your application needs.
+        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        minSdk = 23
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+
+        def rawAssetOrigin = (project.findProperty("apogeusLocugardAssetOrigin") ?: System.getenv("APOGEUS_LOCUGARD_ASSET_ORIGIN") ?: "").toString().trim()
+        def assetStatements = "[]"
+        if (!rawAssetOrigin.isEmpty()) {
+            def uri = new java.net.URI(rawAssetOrigin)
+            def path = uri.rawPath ?: ""
+            if (uri.scheme != "https" || !uri.host || uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null || (path != "" && path != "/")) {
+                throw new GradleException("apogeusLocugardAssetOrigin / APOGEUS_LOCUGARD_ASSET_ORIGIN must be a bare https://host[:port] origin")
+            }
+            def host = uri.host.toLowerCase(java.util.Locale.US)
+            def canonical = (uri.port == -1 || uri.port == 443) ? "https://${host}" : "https://${host}:${uri.port}"
+            assetStatements = "[{\\\"include\\\":\\\"${canonical}/.well-known/assetlinks.json\\\"}]"
+        }
+        resValue "string", "asset_statements", assetStatements
+    }
+
+    signingConfigs {
+        release {
+            def path = System.getenv("APOGEUS_KEYSTORE")
+            if (path) {
+                storeFile = file(path)
+                storePassword = System.getenv("APOGEUS_STORE_PASSWORD")
+                keyAlias = "apogeus"
+                keyPassword = storePassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.release
+        }
+    }
+}
+
+flutter {
+    source = "../.."
+}
+
+dependencies {
+    implementation "androidx.credentials:credentials:1.3.0"
+    implementation "androidx.credentials:credentials-play-services-auth:1.3.0"
+}

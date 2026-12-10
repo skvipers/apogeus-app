@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.get_login_creds"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.apogeus.apogeus_app",
+      "sha256_cert_fingerprints": [
+        "D1:F4:DB:FB:C5:14:6F:F1:0A:B6:E8:31:AB:30:D2:9A:70:70:A5:48:28:05:01:A8:23:B5:DA:54:8F:7F:7D:72"
+      ]
+    }
+  }
+]
