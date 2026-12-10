@@ -6,6 +6,8 @@
 
 > **Status: Beta.** Apogeus and its companion app are currently in **Beta** and under active development. **Projects** (`/pm`, `/api/v1/workspace*`) is an **early implementation** that still requires substantial work.
 
+[Download for Windows or Android](https://github.com/skvipers/apogeus-app/releases) · [Set up the Apogeus server](https://github.com/skvipers/apogeus#quick-start)
+
 ## Connecting a Device
 
 Select **Direct** on the sign-in screen. Open the gear in the upper-right corner to change the Apogeus server address. The default `http://127.0.0.1:8766` connects to a server on the same computer. On another computer or a phone, use the HTTPS address of the server. Save, check the displayed address, paste the token from `secrets/owner-<id>.token`, and select **Connect**. The address is saved across restarts. The token stays in memory until sign-out or process exit.
