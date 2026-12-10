@@ -1,7 +1,7 @@
 ﻿name: apogeus_app
 description: "Windows and Android client for the Apogeus personal assistant."
 publish_to: 'none'
-version: 0.1.0+86
+version: 0.1.0+87
 
 environment:
   sdk: ^3.5.4
