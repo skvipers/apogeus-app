@@ -13,8 +13,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'fixtures/no_preferences_directory.dart';
 
 class SettingsApi extends ChatApi {
+  @override
+  bool get sessionCurrent => true;
   final settings = <String, dynamic>{
     'revision': 1,
     'assistant_name': 'Omi',
@@ -30,7 +33,8 @@ class SettingsApi extends ChatApi {
   Json theme = {};
   @override
   Future<Json> get(String path) async => path == 'appearance/themes'
-      ? {'active': theme, 'names': ['Мята']}
+      ? {'active': theme, 'names': ['Мята'], 'themes': {'Мята': {'name':'Мята','mode':'dark'}}}
+      : path == 'appearance' ? theme
       : path == 'devices'
       ? {
           'devices': [
@@ -60,6 +64,26 @@ class SettingsApi extends ChatApi {
   }
 }
 
+class CinemaSettingsApi extends SettingsApi {
+  CinemaSettingsApi(bool configured) {
+    settings['modules'] = [
+      {'id': 'cinema', 'label': 'Cinema', 'tmdb_key_configured': configured}
+    ];
+  }
+  final submitted = <String>[];
+
+  @override
+  Future<Json> write(String path, Json data, {String method = 'POST', String? id}) async {
+    expect(path, 'modules/cinema/tmdb-key');
+    expect(method, 'PUT');
+    expect(data.keys, ['key']);
+    final key = data['key'] as String;
+    submitted.add(key);
+    if (key == 'invalid') throw ApiFailure(422, 'invalid_tmdb_key', null);
+    return {'tmdb_key_configured': true};
+  }
+}
+
 class MessengerApi extends SettingsApi {
   @override
   Future<Json> get(String path) async => path == 'settings/messengers'
@@ -77,6 +101,71 @@ class MessengerApi extends SettingsApi {
 }
 
 void main() {
+  for (final brightness in Brightness.values) {
+    for (final width in [380.0, 1400.0]) {
+      testWidgets('write-only cinema key at $width in ${brightness.name}', (tester) async {
+        tester.view.physicalSize = Size(width, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        uiLanguage.value = brightness == Brightness.dark ? 'en' : 'ru';
+        addTearDown(() => uiLanguage.value = 'ru');
+        final previous = width > 1000;
+        final api = CinemaSettingsApi(previous);
+        addTearDown(api.client.close);
+        await tester.pumpWidget(MaterialApp(
+          theme: Appearance.current.build(brightness),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(previous ? 1.25 : 1.5)),
+            child: child!,
+          ),
+          home: Scaffold(body: OwnerSettings(active: true, api: api)),
+        ));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(uiText('Модули')).last);
+        await tester.pumpAndSettle();
+
+        Future<void> open() async {
+          final button = find.byIcon(Icons.tune).last;
+          await tester.ensureVisible(button);
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+        }
+
+        await open();
+        final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+        final save = find.widgetWithText(FilledButton, uiText('Сохранить ключ'));
+        expect(tester.widget<TextField>(field).obscureText, isTrue);
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        expect(tester.widget<FilledButton>(save).onPressed, isNull);
+        expect(find.text(uiText(previous ? 'Ключ TMDB задан' : 'Ключ TMDB не задан')), findsOneWidget);
+        await tester.enterText(field, 'discard');
+        await tester.tap(find.text(uiText('Закрыть')).last);
+        await tester.pumpAndSettle();
+        expect(api.submitted, isEmpty);
+        await open();
+        await tester.enterText(field, 'invalid');
+        await tester.pump();
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.text(uiText('Введите ключ API TMDB v3 из 32 шестнадцатеричных символов.')), findsOneWidget);
+        final sample = 'a' * 32;
+        await tester.enterText(field, sample);
+        await tester.pump();
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(api.submitted, ['invalid', sample]);
+        expect(find.text(uiText('Ключ TMDB задан')), findsOneWidget);
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        await tester.tap(find.text(uiText('Закрыть')).last);
+        await tester.pumpAndSettle();
+        await open();
+        expect(find.text(uiText('Ключ TMDB задан')), findsOneWidget);
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   for (final (width, config) in [(380.0, null), (1400.0, {'folders': <String>[]})]) {
     testWidgets('music settings stay accessible at width $width through session attachment', (tester) async {
       tester.view.physicalSize = Size(width, 900);
@@ -285,11 +374,13 @@ void main() {
 
   testWidgets('owner selects and resets a saved theme from settings',
       (tester) async {
+    useInMemoryPreferences();
+    final appearance = Appearance(preferences: AppPrefs());
     final api = SettingsApi();
     addTearDown(api.client.close);
-    addTearDown(() => Appearance.current.value = {});
+    addTearDown(appearance.dispose);
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: OwnerSettings(active: true, api: api)),
+      home: Scaffold(body: OwnerSettings(active: true, api: api, appearance: appearance)),
     ));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Приложение'));
@@ -299,18 +390,38 @@ void main() {
     expect(find.text('Пожелание к оформлению'), findsOneWidget);
     await tester.tap(find.text('Закрыть'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Стандартная'));
+    final sync = find.widgetWithText(SwitchListTile, 'Синхронизировать тему с сервером');
+    final picker = find.byKey(const ValueKey('app-theme-picker'));
+    Future<void> reveal(Finder target) async {
+      await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
+      await tester.pumpAndSettle();
+    }
+    Future<void> choose(String name) async {
+      await reveal(picker);
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(name).last);
+      await tester.pumpAndSettle();
+    }
+    expect(tester.widget<SwitchListTile>(sync).value, isFalse);
+    await choose('Мята');
+    expect(api.lastWrite, isNull);
+    expect(appearance.mode, ThemeMode.dark);
+    await choose('Стандартная');
+    expect(api.lastWrite, isNull);
+    expect(appearance.mode, ThemeMode.system);
+    api.theme = {'name': 'Мята', 'mode': 'dark'};
+    await reveal(sync);
+    await tester.tap(sync);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Мята').last);
+    expect(tester.widget<SwitchListTile>(sync).value, isTrue);
+    expect(appearance.mode, ThemeMode.dark);
+    await choose('Domestic');
+    expect(api.lastWrite, {'name': 'Domestic'});
+    await reveal(sync);
+    await tester.tap(sync);
     await tester.pumpAndSettle();
-    expect(api.lastWrite, {'name': 'Мята'});
-    expect(Appearance.current.mode, ThemeMode.dark);
-    await tester.tap(find.text('Мята'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Стандартная').last);
-    await tester.pumpAndSettle();
-    expect(api.lastWrite, {'name': ''});
-    expect(Appearance.current.mode, ThemeMode.system);
+    expect(tester.widget<SwitchListTile>(sync).value, isFalse);
   });
 
   testWidgets('module field shows its optional help on hover', (tester) async {

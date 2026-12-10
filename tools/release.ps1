@@ -151,16 +151,13 @@ try {
         Write-Host '--- build apk --release ---'
         $originalKeystore = $env:APOGEUS_KEYSTORE
         $originalPassword = $env:APOGEUS_STORE_PASSWORD
-        $defineFile = $null
         try {
             if ($EmbedLocuGardCa) {
                 $base64 = [Convert]::ToBase64String($caBytes, [Base64FormattingOptions]::InsertLineBreaks)
                 $pem = "-----BEGIN CERTIFICATE-----`n$base64`n-----END CERTIFICATE-----`n"
-                $defineName = '.dart_tool/locugard-ca-' + [guid]::NewGuid() + '.json'
-                $defineFile = Join-Path $stage $defineName
-                $json = @{ APOGEUS_LOCAL_CA_PEM = $pem } | ConvertTo-Json -Compress
-                [IO.File]::WriteAllText($defineFile, $json)
-                $defines += "--dart-define-from-file=$defineName"
+                # The Windows Flutter compiler requires a single-line define.
+                $encodedPem = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pem))
+                $defines += "--dart-define=APOGEUS_LOCAL_CA_PEM_B64=$encodedPem"
             }
             $env:APOGEUS_KEYSTORE = "$signing\apogeus.p12"
             $env:APOGEUS_STORE_PASSWORD = [Net.NetworkCredential]::new(
@@ -171,7 +168,6 @@ try {
         } finally {
             $env:APOGEUS_STORE_PASSWORD = $originalPassword
             $env:APOGEUS_KEYSTORE = $originalKeystore
-            if ($defineFile -and (Test-Path -LiteralPath $defineFile)) { Remove-Item -LiteralPath $defineFile }
         }
         $apkName = "Apogeus-$msixVer.apk"
         $apkPath = Join-Path $outDir $apkName

@@ -590,6 +590,25 @@ class MusicSession extends ChangeNotifier {
     publish();
   }
 
+  int? enqueueFolder(String id, List<Json> initial, List<Json> songs) {
+    if (closed || spotifyDevice != null) return null;
+    if (songs.isEmpty) return 0;
+    final current = card == null ? initial : queue;
+    final paths = {for (final track in current)
+      if (track['local'] case final String file) path.canonicalize(file)};
+    final added = [for (final track in songs)
+      if (paths.add(path.canonicalize(track['local'] as String))) track];
+    if (added.isEmpty) return 0;
+    if (card == null) {
+      card = id;
+      index = 0;
+      position = length = Duration.zero;
+    }
+    queue = [...current, ...added];
+    publish();
+    return added.length;
+  }
+
   void start(String id, List<Json> tracks, int selected, {bool continuingGuide = false}) {
     if (!continuingGuide) endGuide();
     if (closed || tracks.isEmpty) return;
@@ -669,7 +688,7 @@ class MusicSession extends ChangeNotifier {
             timer?.cancel();
             if (guide != null && _guide == guide) _trackFinished(guide);
             if (_guide?.id == id && index + 1 < queue.length) {
-              start(id, tracks, index + 1, continuingGuide: true);
+              start(id, queue, index + 1, continuingGuide: true);
             } else if (repeat || index + 1 < queue.length || shuffle) {
               step(1);
             } else {
@@ -910,6 +929,8 @@ class MusicPanel extends StatelessWidget {
                 color: color ?? ink,
                 onPressed: fn,
                 icon: Icon(icon));
+        void openFolders() => MusicLibrary.current?.settings(context,
+            enqueue: (folderTracks) => s.enqueueFolder(id, tracks, folderTracks));
         void play() {
           if (remote) {
             s.spotifyAction(s.playing ? 'pause' : 'play');
@@ -918,7 +939,11 @@ class MusicPanel extends StatelessWidget {
           if (active && s.voice != null) {
             s.pause();
           } else if (songs.isEmpty) {
-            pick(context);
+            if (MusicLibrary.current?.folders.isNotEmpty == true) {
+              openFolders();
+            } else {
+              pick(context);
+            }
           } else {
             s.start(id, songs, active ? s.index : 0);
           }
@@ -1118,7 +1143,7 @@ class MusicPanel extends StatelessWidget {
                   control(Icons.library_music, uiText("Выбрать файлы"),
                       () => pick(context)),
                   control(Icons.folder_open, uiText("Музыкальные папки"),
-                      () => MusicLibrary.current?.settings(context)),
+                      openFolders),
                   if (MusicLibrary.current case final library?)
                     ListenableBuilder(
                         listenable: library,

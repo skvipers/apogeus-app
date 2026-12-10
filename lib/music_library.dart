@@ -10,7 +10,8 @@ import 'chat_api.dart';
 import 'chat_store.dart';
 
 class MusicLibrary extends ChangeNotifier {
-  MusicLibrary(this.api, this.control);
+  MusicLibrary(this.api, this.control, {this.enqueueTracks});
+  final int? Function(List<Json>)? enqueueTracks;
   final Future<bool> Function(Map command) control;
   final receipts = <String, bool>{};
   bool handling = false;
@@ -24,8 +25,7 @@ class MusicLibrary extends ChangeNotifier {
   int revision = 0;
   bool closed = false;
   (String, List<Object?>)? _status;
-  String get status =>
-      _status == null ? '' : uiText(_status!.$1, _status!.$2);
+  String get status => _status == null ? '' : uiText(_status!.$1, _status!.$2);
   set status(String value) =>
       _status = value.isEmpty ? null : (value, const []);
   void _setStatus(String template, [List<Object?> args = const []]) =>
@@ -82,26 +82,15 @@ class MusicLibrary extends ChangeNotifier {
       final files = <String, ({File file, String root})>{};
       final catalog = <Json>[];
       for (final folder in folders) {
-        final dir = Directory(folder['path']);
-        if (!await dir.exists()) continue;
-        final root = await dir.resolveSymbolicLinks();
-        await for (final entity
-            in Directory(root).list(recursive: true, followLinks: false)) {
+        if (!await Directory(folder['path']).exists()) continue;
+        await for (final entry in _folderTracks(folder)) {
           if (revision != generation) return;
-          if (entity is! File ||
-              !['.mp3', '.flac', '.ogg', '.wav']
-                  .contains(p.extension(entity.path).toLowerCase())) continue;
-          final resolved = await entity.resolveSymbolicLinks();
-          if (!p.isWithin(root, resolved)) continue;
-          final size = await entity.length();
-          if (size == 0 || size > 64 * 1024 * 1024) continue;
-          final key = '${folder['id']}/${p.relative(resolved, from: root)}';
-          files[key] = (file: entity, root: root);
+          files[entry.key] = (file: entry.file, root: entry.root);
           catalog.add({
-            'key': key,
-            'size': size,
-            'title': p.basenameWithoutExtension(resolved),
-            'album': p.basename(p.dirname(resolved))
+            'key': entry.key,
+            'size': entry.size,
+            'title': entry.track['title'],
+            'album': entry.track['album']
           });
           if (catalog.length >= 2000) break;
         }
@@ -184,6 +173,32 @@ class MusicLibrary extends ChangeNotifier {
     }
   }
 
+  Stream<({File file, String root, String key, int size, Json track})>
+      _folderTracks(Json folder) async* {
+    final root = await Directory(folder['path']).resolveSymbolicLinks();
+    await for (final file
+        in Directory(root).list(recursive: true, followLinks: false)) {
+      if (file is! File ||
+          !const {'.mp3', '.flac', '.ogg', '.wav'}
+              .contains(p.extension(file.path).toLowerCase())) continue;
+      final path = await file.resolveSymbolicLinks();
+      if (!p.isWithin(root, path)) continue;
+      final size = await file.length();
+      if (size == 0 || size > 64 * 1024 * 1024) continue;
+      yield (
+        file: file,
+        root: root,
+        key: '${folder['id']}/${p.relative(path, from: root)}',
+        size: size,
+        track: <String, dynamic>{
+          'local': path,
+          'title': p.basenameWithoutExtension(path),
+          'album': p.basename(p.dirname(path))
+        }
+      );
+    }
+  }
+
   /// The device chooses a directory locally. Only the media catalog is shared.
   Future<String?> pickFolder() async {
     final account = store?.active;
@@ -194,7 +209,9 @@ class MusicLibrary extends ChangeNotifier {
         : await FilePicker.platform.getDirectoryPath();
     if (raw == null || store?.active != account || closed) return null;
     final dir = Directory(raw);
-    if (!await dir.exists()) throw FileSystemException(uiText("Папка недоступна"), raw);
+    if (!await dir.exists()) {
+      throw FileSystemException(uiText("Папка недоступна"), raw);
+    }
     // Verify that the app can list the selected directory before saving it.
     await dir.list(followLinks: false).isEmpty;
     final path = await dir.resolveSymbolicLinks();
@@ -209,72 +226,135 @@ class MusicLibrary extends ChangeNotifier {
     return path;
   }
 
-  Future<void> settings(BuildContext context) async {
+  Future<void> settings(BuildContext context,
+      {int? Function(List<Json>)? enqueue}) async {
     final account = store?.active;
     if (account == null) return;
+    String? adding, feedback;
+    List<Object?> args = [];
+    final addToQueue = enqueue ?? enqueueTracks;
+    Future<void> addFolder(
+        BuildContext ctx, StateSetter update, Json folder) async {
+      if (addToQueue == null || adding != null) return;
+      update(() {
+        adding = folder['id'];
+        feedback = null;
+      });
+      try {
+        final songs =
+            await _folderTracks(folder).take(2000).map((e) => e.track).toList();
+        if (!ctx.mounted ||
+            closed ||
+            account != store?.active ||
+            !folders.any((f) => f['id'] == folder['id'])) return;
+        songs.sort(
+            (a, b) => (a['local'] as String).compareTo(b['local'] as String));
+        final count = addToQueue(songs);
+        feedback = switch (count) {
+          null => "Для локальной очереди выберите «Моя музыка»",
+          0 when songs.isEmpty => "В папке нет доступных треков",
+          0 => "Треки уже в очереди",
+          _ => "Добавлено в очередь: {0}",
+        };
+        args = [count];
+      } on FileSystemException {
+        feedback = "Не удалось прочитать папку";
+        args = [];
+      } finally {
+        if (ctx.mounted) update(() => adding = null);
+      }
+    }
+
     await showDialog<void>(
         context: context,
-        builder: (ctx) => ListenableBuilder(
-            listenable: Listenable.merge([this, uiLanguage]),
-            builder: (_, __) => AlertDialog(
-                    title: Text(uiText("Музыкальные папки этого устройства")),
-                    content: SizedBox(
-                        width: 440,
-                        child: SingleChildScrollView(
-                            child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                              SwitchListTile(
-                                  title: Text(
-                                      uiText("Разрешить воспроизведение на этом устройстве")),
-                                  value: output,
-                                  onChanged: (value) {
-                                    if (store?.active == account) {
-                                      store!.edit(
-                                          (s) => s['musicOutput'] = value);
-                                      refresh();
-                                    }
-                                  }),
-                               Text(
-                                  uiText("Выбранные папки доступны вашему плееру на других устройствах, пока это приложение подключено.")),
-                              for (final folder in folders)
-                                ListTile(
-                                    title: Text(p.basename(folder['path'])),
-                                    subtitle: Text(folder['path']),
-                                    trailing: IconButton(
-                                        tooltip: uiText("Отключить папку"),
-                                        icon: const Icon(
-                                            Icons.remove_circle_outline),
-                                        onPressed: () {
-                                          if (account != store?.active) return;
-                                          store!.edit((s) => s['musicFolders'] =
-                                              folders
-                                                  .where((f) =>
-                                                      f['id'] != folder['id'])
-                                                  .toList());
+        builder: (ctx) => StatefulBuilder(
+            builder: (ctx, update) => ListenableBuilder(
+                listenable: Listenable.merge([this, uiLanguage]),
+                builder: (_, __) => AlertDialog(
+                        title:
+                            Text(uiText("Музыкальные папки этого устройства")),
+                        content: SizedBox(
+                            width: 440,
+                            child: SingleChildScrollView(
+                                child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                  SwitchListTile(
+                                      title: Text(uiText(
+                                          "Разрешить воспроизведение на этом устройстве")),
+                                      value: output,
+                                      onChanged: (value) {
+                                        if (store?.active == account) {
+                                          store!.edit(
+                                              (s) => s['musicOutput'] = value);
                                           refresh();
-                                        })),
-                              if (status.isNotEmpty) Text(status)
-                            ]))),
-                    actions: [
-                      TextButton(
-                          onPressed: refresh, child: Text(uiText("Обновить"))),
-                      TextButton(
-                          onPressed: () async {
-                            try {
-                              if (account == store?.active) await pickFolder();
-                            } catch (_) {
-                              if (!closed) {
-                                _setStatus("Не удалось прочитать папку");
-                                notifyListeners();
-                              }
-                            }
-                          },
-                          child: Text(uiText("Подключить папку"))),
-                      TextButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          child: Text(uiText("Готово")))
-                    ])));
+                                        }
+                                      }),
+                                  Text(uiText(
+                                      "Выбранные папки доступны вашему плееру на других устройствах, пока это приложение подключено.")),
+                                  for (final folder in folders)
+                                    ListTile(
+                                        title: Text(p.basename(folder['path'])),
+                                        subtitle: Text(folder['path']),
+                                        trailing: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (addToQueue != null)
+                                                IconButton(
+                                                    tooltip: uiText(
+                                                        "Добавить папку в очередь"),
+                                                    icon: const Icon(
+                                                        Icons.playlist_add),
+                                                    onPressed: adding == null
+                                                        ? () => addFolder(
+                                                            ctx, update, folder)
+                                                        : null),
+                                              IconButton(
+                                                  tooltip:
+                                                      uiText("Отключить папку"),
+                                                  icon: const Icon(Icons
+                                                      .remove_circle_outline),
+                                                  onPressed: () {
+                                                    if (account !=
+                                                        store?.active) return;
+                                                    store!.edit((s) => s[
+                                                            'musicFolders'] =
+                                                        folders
+                                                            .where((f) =>
+                                                                f['id'] !=
+                                                                folder['id'])
+                                                            .toList());
+                                                    refresh();
+                                                  })
+                                            ])),
+                                  if (feedback != null)
+                                    Semantics(
+                                        liveRegion: true,
+                                        child: Text(uiText(feedback!, args))),
+                                  if (status.isNotEmpty) Text(status)
+                                ]))),
+                        actions: [
+                          TextButton(
+                              onPressed: refresh,
+                              child: Text(uiText("Обновить"))),
+                          TextButton(
+                              onPressed: () async {
+                                try {
+                                  if (account == store?.active) {
+                                    await pickFolder();
+                                  }
+                                } catch (_) {
+                                  if (!closed) {
+                                    _setStatus("Не удалось прочитать папку");
+                                    notifyListeners();
+                                  }
+                                }
+                              },
+                              child: Text(uiText("Подключить папку"))),
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: Text(uiText("Готово")))
+                        ]))));
   }
 
   @override

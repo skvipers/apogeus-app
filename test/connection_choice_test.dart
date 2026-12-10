@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:apogeus_app/appearance.dart';
 import 'package:apogeus_app/main.dart';
 import 'package:apogeus_app/ui_strings.dart';
@@ -29,6 +31,17 @@ class OfflineSession extends WindowsSession {
   Future<void> saveProfile() async {}
 }
 
+class ProbeSession extends OfflineSession {
+  ProbeSession() : super(initialDirectOrigin: 'https://owner.example');
+
+  int checks = 0;
+  @override
+  Future<void> checkDirectServer([String? address]) async {
+    expect(address, 'https://edited.example');
+    if (++checks == 1) throw const SocketException('refused');
+  }
+}
+
 Widget _wrapApp(
   Widget home, {
   Brightness brightness = Brightness.light,
@@ -43,8 +56,40 @@ void main() {
     uiLanguage.value = 'ru';
   });
 
+  for (final brightness in Brightness.values) {
+    testWidgets('Direct server probe gives a retry before entering a token, ${brightness.name}', (tester) async {
+      final english = brightness == Brightness.dark;
+      uiLanguage.value = english ? 'en' : 'ru';
+      tester.view.physicalSize = const Size(380, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final session = ProbeSession();
+      await tester.pumpWidget(_wrapApp(WindowsLogin(session: session), brightness: brightness));
+      await tester.pumpAndSettle();
+      final check = find.text(uiText('Проверить сервер'));
+      expect(check, findsNothing);
+      await tester.tap(find.byKey(const ValueKey('login_server_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('server_settings_server_field')), 'https://edited.example');
+      await tester.ensureVisible(check);
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(english ? 'Check the HTTPS address' : 'Проверьте его HTTPS-адрес'), findsOneWidget);
+      await tester.ensureVisible(check);
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(english ? 'Enter your token' : 'Канал владельца отвечает'), findsOneWidget);
+      expect(find.textContaining(english ? 'Check the HTTPS address' : 'Проверьте его HTTPS-адрес'), findsNothing);
+      expect(session.ready, isFalse);
+      expect(session.token, isNull);
+      await tester.tap(find.text(uiText('Отмена')));
+      await tester.pumpAndSettle();
+      expect(session.directOrigin, 'https://owner.example');
+    });
+  }
+
   testWidgets(
-      'Direct login shows chosen target without duplicate editable field and clears token on target change',
+      'Direct login keeps the chosen target in settings and clears token on target change',
       (tester) async {
     final session = OfflineSession();
     await tester.pumpWidget(_wrapApp(WindowsLogin(session: session)));
@@ -53,7 +98,8 @@ void main() {
     // Only the token field is editable on the main login screen.
     expect(find.byType(TextField), findsOneWidget);
     expect(find.text('Токен владельца'), findsOneWidget);
-    expect(find.text('http://127.0.0.1:8766'), findsOneWidget);
+    expect(find.text('http://127.0.0.1:8766'), findsNothing);
+    expect(find.text('Сервер не настроен'), findsNothing);
     expect(find.byKey(const ValueKey('login_server_settings_button')),
         findsOneWidget);
 
@@ -66,6 +112,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('login_server_settings_button')));
     await tester.pumpAndSettle();
     expect(find.text('Настройки сервера'), findsOneWidget);
+    expect(find.text('http://127.0.0.1:8766'), findsWidgets);
     await tester.tap(find.text('Отмена'));
     await tester.pumpAndSettle();
     expect(find.text('partial-token'), findsOneWidget);
@@ -89,12 +136,13 @@ void main() {
     await tester.tap(find.text('Сохранить'));
     await tester.pumpAndSettle();
 
-    expect(find.text('https://apogeus.example:8766'), findsOneWidget);
+    expect(find.text('https://apogeus.example:8766'), findsNothing);
     expect(find.text('partial-token'), findsNothing);
+    expect(session.directOrigin, 'https://apogeus.example:8766');
   });
 
   testWidgets(
-      'LocuGard with missing addresses prompts settings flow before login and shows targets after saving',
+      'LocuGard with missing addresses prompts settings flow before login and hides configured targets',
       (tester) async {
     final session = OfflineSession();
     await tester.pumpWidget(_wrapApp(WindowsLogin(session: session)));
@@ -103,11 +151,10 @@ void main() {
     await tester.tap(find.text('LocuGard'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Настройте адреса LocuGard'), findsOneWidget);
-    expect(find.text('Настроить серверы'), findsOneWidget);
+    expect(find.widgetWithText(ActionChip, 'Сервер не настроен'), findsOneWidget);
     expect(find.text('Подключить через браузер (LocuGard)'), findsNothing);
 
-    await tester.tap(find.text('Настроить серверы'));
+    await tester.tap(find.text('Сервер не настроен'));
     await tester.pumpAndSettle();
 
     expect(find.text('Серверы LocuGard'), findsOneWidget);
@@ -137,8 +184,15 @@ void main() {
     await tester.tap(find.text('Сохранить'));
     await tester.pumpAndSettle();
 
-    expect(find.text('https://apogeus.example:8766'), findsOneWidget);
-    expect(find.text('https://id.example:8443'), findsOneWidget);
+    expect(find.text('https://apogeus.example:8766'), findsNothing);
+    expect(find.text('https://id.example:8443'), findsNothing);
+    expect(find.text('Сервер не настроен'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('login_server_settings_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('https://apogeus.example:8766'), findsWidgets);
+    expect(find.text('https://id.example:8443'), findsWidgets);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
     expect(find.text('Подключить через браузер (LocuGard)'), findsOneWidget);
 
     // Switching back to Direct works.
@@ -154,10 +208,9 @@ void main() {
     await tester.pumpWidget(_wrapApp(WindowsLogin(session: session)));
     await tester.pumpAndSettle();
 
-    expect(find.text('Configure LocuGard addresses'), findsOneWidget);
-    expect(find.text('Configure servers'), findsOneWidget);
+    expect(find.widgetWithText(ActionChip, 'Server not configured'), findsOneWidget);
 
-    await tester.tap(find.text('Configure servers'));
+    await tester.tap(find.text('Server not configured'));
     await tester.pumpAndSettle();
     expect(find.text('LocuGard servers'), findsOneWidget);
     expect(find.text('Server address'), findsOneWidget);

@@ -1,7 +1,7 @@
 ﻿name: apogeus_app
 description: "Windows and Android client for the Apogeus personal assistant."
 publish_to: 'none'
-version: 0.1.0+87
+version: 0.1.0+95
 
 environment:
   sdk: ^3.5.4
@@ -26,6 +26,7 @@ dependencies:
   markdown: ^7.3.0
 
 dev_dependencies:
+  path_provider_platform_interface: ^2.1.2
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
@@ -36,7 +37,7 @@ flutter:
     - native/vad/libfvad/LICENSE
     - native/vad/libfvad/PATENTS
     - native/vad/libfvad/AUTHORS
-    - assets/omi_typing_spritesheet.png
+    - assets/omi/
     - assets/omi_avatar.svg
     - assets/chat_icons/domestic/
     - assets/chat_icons/midnight/

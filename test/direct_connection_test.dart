@@ -55,6 +55,37 @@ void main() {
     }
   });
 
+  test('pre-auth Direct check sends no credentials and rejects unrelated HTTP services', () async {
+    final dir = Directory.systemTemp.createTempSync('apogeus_first_run_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final owner = WindowsSession(profileDirectory: dir);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    owner.directOrigin = 'http://127.0.0.1:${server.port}';
+    var code = 401;
+    var body = '{"error":{"code":"unauthorized"}}';
+    final headers = <String?>[];
+    server.listen((req) async {
+      expect(req.uri.path, '/api/v1/session');
+      headers.add(req.headers.value(HttpHeaders.authorizationHeader));
+      req.response.statusCode = code;
+      req.response.write(body);
+      await req.response.close();
+    });
+    await owner.checkDirectServer();
+    expect(owner.ready, isFalse);
+    expect(owner.token, isNull);
+    final wrongService = throwsA(isA<FormatException>().having(
+        (e) => e.message, 'message', contains('Apogeus')));
+    body = 'other service: raw response';
+    await expectLater(owner.checkDirectServer(), wrongService);
+    code = 200;
+    await expectLater(owner.checkDirectServer(), wrongService);
+    expect(headers, [null, null, null]);
+    await expectLater(owner.directLogin(owner.directOrigin, 'test-only'), wrongService);
+    expect(owner.ready, isFalse);
+  });
+
   test('Direct session uses one origin for HTTP and WS and remembers no bearer',
       () async {
     final dir = Directory.systemTemp.createTempSync('apogeus_direct_');

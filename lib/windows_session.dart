@@ -153,6 +153,30 @@ class WindowsSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  Never _wrongDirectService() => throw FormatException(uiText(
+      "По этому адресу нет канала владельца Apogeus. Откройте настройки сервера и проверьте адрес и порт."));
+
+  Object? _directJson(http.Response response) {
+    try {
+      return jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      _wrongDirectService();
+    }
+  }
+
+  Future<void> checkDirectServer([String? address]) async {
+    final target = directServerOrigin(address ?? directOrigin);
+    final response = await _request('${target.origin}/api/v1/session', null, locugard: false);
+    if (response.statusCode >= 500) {
+      throw FormatException(uiText("Канал владельца вернул HTTP {0}. Проверьте адрес и запуск сервера.", [response.statusCode]));
+    }
+    if (response.statusCode != 401) _wrongDirectService();
+    final body = _directJson(response);
+    if (body is! Map || body['error'] is! Map || body['error']['code'] != 'unauthorized') {
+      _wrongDirectService();
+    }
+  }
+
   Future<void> directLogin(String address, String credential) async {
     if (ready) throw StateError(uiText("Для смены сервера выйдите из текущей сессии."));
     final target = directServerOrigin(address);
@@ -173,7 +197,7 @@ class WindowsSession extends ChangeNotifier {
       throw StateError(
           uiText("Канал владельца вернул HTTP {0}. Проверьте адрес и запуск сервера.", [response.statusCode]));
     }
-    final session = jsonDecode(utf8.decode(response.bodyBytes));
+    final session = _directJson(response);
     if (session is! Map || session['role'] != 'owner') {
       throw StateError(uiText("Адрес не подтвердил сессию владельца Apogeus."));
     }
@@ -321,6 +345,17 @@ class WindowsSession extends ChangeNotifier {
         .then(http.Response.fromStream)
         .timeout(const Duration(seconds: 12));
     if (res.statusCode < 200 || res.statusCode >= 300) {
+      if (path == '/auth/app/login/verify' && res.statusCode == 403) {
+        Object? rejection;
+        try {
+          rejection = jsonDecode(utf8.decode(res.bodyBytes));
+        } on FormatException {
+          // A proxy can return an HTML error page instead of LocuGard JSON.
+        }
+        if (rejection is Map && rejection['error'] == 'user_verification_required') {
+          throw StateError(uiText("LocuGard не принял ключ доступа (passkey). Проверьте, что выбран ключ этого аккаунта. Если ошибка повторится, проверьте настройки входа Android в LocuGard."));
+        }
+      }
       throw StateError('LocuGard $path: HTTP ${res.statusCode}');
     }
     return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
@@ -531,15 +566,9 @@ class WindowsSession extends ChangeNotifier {
       throw StateError(
           uiText("Устройство ещё не привязано. Нажмите «Подключить через браузер»."));
     }
-    if (Platform.isAndroid &&
-        await _authChannel.invokeMethod<bool>(
-                'verifyUser', {'message': uiText('Вход в Apogeus')}) !=
-            true) {
-      throw StateError(uiText("Подтверждение личности отменено"));
-    }
     final device = _deviceIds[identity]!;
     Map<String, dynamic> sessionPair;
-    if (Platform.isWindows) {
+    if (defaultTargetPlatform == TargetPlatform.windows) {
       final result = await Process.run(_shellPath, [
         '-NoProfile',
         '-NonInteractive',
@@ -582,11 +611,11 @@ class WindowsSession extends ChangeNotifier {
     }
   }
 
-  Future<http.Response> _request(String url, String bearer,
+  Future<http.Response> _request(String url, String? bearer,
       {bool post = false, bool locugard = true}) async {
     final request = http.Request(post ? 'POST' : 'GET', Uri.parse(url))
-      ..followRedirects = false
-      ..headers['Authorization'] = 'Bearer $bearer';
+      ..followRedirects = false;
+    if (bearer != null) request.headers['Authorization'] = 'Bearer $bearer';
     final client = ownerHttpClient(locugard: locugard);
     try {
       return await client

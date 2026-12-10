@@ -100,6 +100,83 @@ MusicSession connectedGuide(FakeSpotify service) {
 }
 
 void main() {
+  testWidgets('a connected folder goes straight into the player queue without picking files', (tester) async {
+    uiLanguage.value = 'en';
+    addTearDown(() => uiLanguage.value = 'ru');
+    final dir = Directory.systemTemp.createTempSync('music-queue-');
+    final album = Directory('${dir.path}/Album')..createSync();
+    File('${album.path}/a.WAV').writeAsBytesSync([1]);
+    Directory('${album.path}/Disc 2').createSync();
+    File('${album.path}/Disc 2/b.flac').writeAsBytesSync([2]);
+    File('${album.path}/empty.mp3').createSync();
+    File('${album.path}/notes.txt').writeAsStringSync('notes');
+    final api = FakeApi();
+    final store = ChatStore(dir, api.base)..select({'account_id': 'owner', 'device_id': 'dev'});
+    store.edit((data) => data['musicFolders'] = [{'id': 'album', 'path': album.path}]);
+    final library = _NoopMusicLibrary(api)..attach(store);
+    final session = MusicSession(api);
+    try {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body:
+        MusicPanel(session: session, id: 'player', tracks: const []))));
+      await tester.tap(find.byTooltip('Play'));
+      await tester.pumpAndSettle();
+      final add = find.byTooltip('Add folder to queue');
+      expect(tester.getCenter(add).dx, lessThan(tester.getCenter(find.byTooltip('Remove folder')).dx));
+      Future<void> tapFolder() async {
+        await tester.runAsync(() async {
+          await tester.tap(add);
+          for (var i = 0; i < 100; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            await tester.pump();
+            if (tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.playlist_add)).onPressed != null) break;
+          }
+        });
+        await tester.pumpAndSettle();
+      }
+      await tapFolder();
+      expect(find.text('Added to queue: 2'), findsOneWidget);
+      expect(session.queue.map((track) => track['title']), unorderedEquals(['a', 'b']));
+      expect(session.card, 'player');
+      expect(session.playing, isFalse);
+      session.index = 1;
+      final selected = session.queue[session.index];
+      await tapFolder();
+      expect(find.text('Tracks are already in the queue'), findsOneWidget);
+      expect(session.queue.length, 2);
+      expect(session.queue[session.index], same(selected));
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Queue'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupMenuItem<int>), findsNWidgets(2));
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      session.dispose();
+      library.dispose();
+      store.close();
+      api.client.close();
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('adding to an active queue preserves playback, index and existing tracks', () {
+    final api = FakeApi();
+    final session = MusicSession(api)..card = 'playing'..playing = true..index = 1;
+    session.queue = [{'id': 'remote', 'title': 'Remote'}, {'local': 'old.wav', 'title': 'Old'}];
+    final current = session.queue[1];
+    final count = session.enqueueFolder('different-card', [], [
+      {'local': 'old.wav', 'title': 'Old'}, {'local': 'new.wav', 'title': 'New'}
+    ]);
+    expect(count, 1);
+    expect(session.queue.map((e) => e['title']), ['Remote', 'Old', 'New']);
+    expect(session.queue[session.index], same(current));
+    expect(session.card, 'playing');
+    expect(session.playing, isTrue);
+    expect(session.generation, 0);
+    session.dispose();
+    api.client.close();
+  });
+
   testWidgets('a chat socket disconnect preserves the Spotify guide and its next cue', (tester) async {
     final dir = Directory.systemTemp.createTempSync('guide-offline-');
     final api = FakeApi(), draft = TextEditingController();

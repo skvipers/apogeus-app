@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'app_prefs.dart';
 import 'chat_api.dart';
 
 const plexSans = 'IBM Plex Sans';
@@ -23,21 +24,56 @@ enum StatusTone {
 }
 
 class Appearance extends ValueNotifier<Map<String, dynamic>> {
-  Appearance() : super({});
+  Appearance({AppPrefs? preferences})
+      : _prefs = preferences ?? AppPrefs.current, super(_builtins['Domestic']!);
   static final current = Appearance();
+  static const _builtins = <String, Json>{
+    '': {},
+    'Domestic': {'name': 'Domestic', 'mode': 'light'},
+    'Midnight': {'name': 'Midnight', 'mode': 'dark'},
+  };
+  final AppPrefs _prefs;
+  Map<String, Json?> _catalog = {..._builtins};
+  Map<String, Json?> get catalog => Map.unmodifiable(_catalog);
+  bool get syncEnabled => _prefs.syncTheme;
   bool _loading = false;
   bool _selecting = false;
   int _revision = 0;
 
+  Future<void> restore() async {
+    await _prefs.load();
+    final theme = _prefs.deviceTheme;
+    if (theme != null &&
+        [theme['name'], theme['font'], theme['mode']].every((v) => v == null || v is String) &&
+        [theme['dark'], theme['light']].every((v) => v == null || v is Map) &&
+        [theme['radius'], theme['density']].every((v) => v == null || v is num)) {
+      value = theme;
+      _catalog[theme['name'] as String? ?? ''] = theme;
+    }
+  }
+
+  Future<void> setSyncEnabled(ChatApi api, bool enabled) async {
+    if (enabled == syncEnabled) return;
+    _revision++;
+    final saving = _prefs.saveAppearance(value, enabled);
+    notifyListeners();
+    await saving;
+    if (enabled && syncEnabled) await sync(api);
+  }
+
+  Future<void> _apply(Json theme) async {
+    if (jsonEncode(value) == jsonEncode(theme) && _prefs.deviceTheme != null) return;
+    value = theme;
+    await _prefs.saveAppearance(theme, syncEnabled);
+  }
+
   Future<void> sync(ChatApi api) async {
-    if (_loading || _selecting) return;
+    if (!syncEnabled || _loading || _selecting) return;
     final revision = _revision;
     _loading = true;
     try {
       final next = await api.get('appearance');
-      if (_revision == revision && jsonEncode(next) != jsonEncode(value)) {
-        value = next;
-      }
+      if (syncEnabled && _revision == revision && api.sessionCurrent) await _apply(next);
     } catch (_) {
       // Retain the current appearance while offline or using an older server.
     } finally {
@@ -47,21 +83,43 @@ class Appearance extends ValueNotifier<Map<String, dynamic>> {
 
   Future<List<String>> themes(ChatApi api) async {
     final revision = _revision;
-    final result = await api.get('appearance/themes');
-    final names = List<String>.from(result['names'] as List);
-    if (!_selecting && revision == _revision) {
-      value = Map<String, dynamic>.from(result['active'] as Map);
+    try {
+      final result = await api.get('appearance/themes');
+      if (revision == _revision && api.sessionCurrent) {
+        final active = Json.from(result['active'] as Map);
+        final specs = result['themes'] as Map? ?? {};
+        _catalog = {
+          ..._builtins,
+          if (value['name'] case final String name) name: value,
+          if (active['name'] case final String name) name: active,
+          for (final name in (result['names'] as List).whereType<String>())
+            if (specs[name] case final Map spec) name: Json.from(spec)
+            else if (syncEnabled && !_builtins.containsKey(name) && name != active['name']) name: null,
+        };
+        if (syncEnabled && !_selecting) await _apply(active);
+      }
+    } catch (_) {
+      if (syncEnabled) rethrow;
     }
-    return names;
+    return _catalog.keys.where((s) => s.isNotEmpty).toList();
   }
 
-  Future<List<String>> select(ChatApi api, String name) async {
-    _revision++;
+  Future<List<String>> select(ChatApi api, String name, {Json? preview}) async {
+    final revision = ++_revision;
     _selecting = true;
     try {
+      if (!syncEnabled) {
+        final selected = preview ?? _catalog[name];
+        if (selected == null) throw StateError('theme_not_found');
+        _catalog[name] = selected;
+        await _apply(selected);
+        return _catalog.keys.where((s) => s.isNotEmpty).toList();
+      }
       final result = await api.write('appearance/themes', {'name': name},
           method: 'PUT');
-      value = Map<String, dynamic>.from(result['active'] as Map);
+      if (syncEnabled && revision == _revision && api.sessionCurrent) {
+        await _apply(Json.from(result['active'] as Map));
+      }
       return List<String>.from(result['names'] as List);
     } finally {
       _selecting = false;

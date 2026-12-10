@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:apogeus_app/windows_session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -9,6 +10,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('Windows login delegates to passkey once; cached chat requires Hello',
       () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final dir = await Directory.systemTemp.createTemp('apogeus-hello-');
     addTearDown(() => dir.delete(recursive: true));
     final device = File.fromUri(dir.uri.resolve('device-id'));

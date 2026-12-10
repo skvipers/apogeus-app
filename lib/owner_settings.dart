@@ -1,6 +1,7 @@
 import 'ui_strings.dart';
 import 'appearance.dart';
 import 'dart:convert';
+import 'dart:async';
 import 'music_library.dart';
 import 'dart:io';
 
@@ -13,6 +14,7 @@ import 'first_contact_help.dart';
 import 'first_contact_identity.dart';
 import 'first_contact_routine.dart';
 import 'models_settings.dart';
+import 'module_catalog.dart';
 import 'messenger_settings.dart';
 import 'onboarding_personality.dart';
 import 'onboarding_profile.dart';
@@ -21,9 +23,10 @@ import 'updater.dart';
 import 'windows_session.dart';
 
 class OwnerSettings extends StatefulWidget {
-  const OwnerSettings({super.key, required this.active, this.api});
+  const OwnerSettings({super.key, required this.active, this.api, this.appearance});
   final bool active;
   final ChatApi? api;
+  final Appearance? appearance;
   @override
   State<OwnerSettings> createState() => _OwnerSettingsState();
 }
@@ -50,6 +53,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     Icons.forum_outlined,
   ];
   late final api = widget.api ?? ChatApi();
+  late final appearance = widget.appearance ?? Appearance.current;
   final name = TextEditingController();
   final quietHours = TextEditingController();
   final memoryFilter = TextEditingController();
@@ -66,6 +70,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
   String? style, error, saved, requestBody, requestKey;
   List<String>? themes;
   bool themeBusy = false;
+  Timer? moduleRefresh;
   String? themeError;
 
   bool get dirty =>
@@ -101,6 +106,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
 
   @override
   void dispose() {
+    moduleRefresh?.cancel();
     AppPrefs.current.removeListener(_onPrefs);
     AppUpdater.current.removeListener(_onPrefs);
     name.dispose();
@@ -112,6 +118,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
 
   void apply(Json data) {
     settings = data;
+    _refreshStoppingModules((data['modules'] as List?) ?? const []);
     name.text = data['assistant_name'];
     style = data['style'];
     if (data['quiet_hours'] is String) {
@@ -223,7 +230,6 @@ class _OwnerSettingsState extends State<OwnerSettings> {
       themeError = null;
     });
     try {
-      final appearance = Appearance.current;
       final result = selected == null
           ? await appearance.themes(api)
           : await appearance.select(api, selected);
@@ -233,7 +239,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
         setState(() => themeError = selected == null
             ? uiText("Не удалось загрузить список тем.")
             : uiText("Не удалось применить тему."));
-        if (selected != null) Appearance.current.sync(api);
+        if (selected != null) appearance.sync(api);
       }
     } finally {
       if (mounted) setState(() => themeBusy = false);
@@ -259,7 +265,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
 
   Future<void> _openThemeStudio() async {
     await _openEditor(uiText("Оформление приложения"),
-        (close) => OnboardingTheme(api: api, onSaved: close));
+        (close) => OnboardingTheme(api: api, appearance: appearance, onSaved: close));
     if (mounted) await loadThemes();
   }
 
@@ -296,9 +302,9 @@ class _OwnerSettingsState extends State<OwnerSettings> {
   }
 
   Widget _themePicker() => ListenableBuilder(
-        listenable: Appearance.current,
+        listenable: appearance,
         builder: (context, _) {
-          final current = Appearance.current.value['name'] as String? ?? '';
+          final current = appearance.value['name'] as String? ?? '';
           final names = {'', ...?themes, if (current.isNotEmpty) current};
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -307,6 +313,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
                 decoration: InputDecoration(labelText: uiText("Тема приложения")),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
+                    key: const ValueKey('app-theme-picker'),
                     value: current,
                     isDense: true,
                     isExpanded: true,
@@ -325,6 +332,16 @@ class _OwnerSettingsState extends State<OwnerSettings> {
                     ],
                   ),
                 ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(uiText("Синхронизировать тему с сервером")),
+                subtitle: Text(uiText("При включении это устройство примет тему сервера.")),
+                value: appearance.syncEnabled,
+                onChanged: themeBusy ? null : (enabled) async {
+                  await appearance.setSyncEnabled(api, enabled);
+                  if (mounted) await loadThemes();
+                },
               ),
               if (themeBusy) const LinearProgressIndicator(),
               if (themes?.isNotEmpty == true)
@@ -669,6 +686,31 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     ]);
   }
 
+  void _updateModules(List rows) {
+    if (!mounted || settings == null) return;
+    setState(() => settings!['modules'] = rows);
+    _refreshStoppingModules(rows);
+  }
+
+  void _refreshStoppingModules(List rows) {
+    moduleRefresh?.cancel();
+    if (rows.any((m) => m['stopping'] == true)) {
+      moduleRefresh = Timer(const Duration(seconds: 1), () async {
+        if (!mounted) return;
+        if (moduleBusy) {
+          _refreshStoppingModules(rows);
+          return;
+        }
+        try {
+          final result = await api.get('settings');
+          if (mounted && !moduleBusy) _updateModules(result['modules'] as List);
+        } catch (e) {
+          if (mounted) setState(() => error = uiError(e));
+        }
+      });
+    }
+  }
+
   Future<void> _toggleModule(String id, bool enabled) async {
     setState(() {
       moduleBusy = true;
@@ -677,12 +719,10 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     try {
       final res =
           await api.write('modules/$id/enabled', {'enabled': enabled});
-      if (mounted && settings != null && res['modules'] != null) {
-        setState(() => settings!['modules'] = res['modules']);
-      }
+      if (mounted && res['modules'] is List) _updateModules(res['modules'] as List);
     } catch (e) {
       if (mounted) {
-        setState(() => error = uiText("Не удалось переключить модуль: {0}", [e]));
+        setState(() => error = uiText("Не удалось переключить модуль: {0}", [moduleCatalogError(e)]));
       }
     } finally {
       if (mounted) setState(() => moduleBusy = false);
@@ -743,6 +783,19 @@ class _OwnerSettingsState extends State<OwnerSettings> {
             constraints: const BoxConstraints(maxWidth: 440),
             child: SingleChildScrollView(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (id == 'cinema' && m['tmdb_key_configured'] is bool)
+                  _CinemaKeyField(
+                    api: api,
+                    configured: m['tmdb_key_configured'] as bool,
+                    onSaved: () {
+                      if (!mounted) return;
+                      setState(() {
+                        for (final row in settings?['modules'] ?? const []) {
+                          if (row['id'] == 'cinema') row['tmdb_key_configured'] = true;
+                        }
+                      });
+                    },
+                  ),
                 if (id == 'music')
                   ValueListenableBuilder<MusicLibrary?>(
                     valueListenable: MusicLibrary.attached,
@@ -926,7 +979,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
   Widget _moduleCard(Json m, ColorScheme scheme) {
     final id = m['id'] as String? ?? '';
     final status = m['status'] as String?;
-    final enabled = m['enabled'] == true;
+    final enabled = m['live_switch'] == true ? m['loaded'] == true : m['enabled'] == true;
     final pendingRestart = m['pending_restart'] == true;
     final forkable = m['forkable'] == true;
     final missing = m['missing_contracts'];
@@ -937,11 +990,12 @@ class _OwnerSettingsState extends State<OwnerSettings> {
       'deprecated' => uiText("Устарел"),
       _ => enabled ? uiText("Включён") : uiText("Выключен"),
     };
-    final subParts = <String>[statusLabel];
+    final subParts = <String>[m["stopping"] == true ? uiText("Останавливается") : statusLabel];
     if (pendingRestart) subParts.add(uiText("применится после перезапуска"));
     if (hasMissing) subParts.add(uiText("не хватает контрактов"));
     final cfg = m['config'];
-    final hasConfig = id == 'music' || (cfg is Map && cfg.isNotEmpty);
+    final hasDedicatedSettings = id == 'music' || (id == 'cinema' && m['tmdb_key_configured'] is bool);
+    final hasConfig = hasDedicatedSettings || (cfg is Map && cfg.isNotEmpty);
     final configure = OutlinedButton.icon(
       onPressed: moduleBusy ? null : () => _editModuleConfig(m),
       icon: const Icon(Icons.tune, size: 16),
@@ -975,7 +1029,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     final toggle = status != 'deprecated' && m['can_disable'] != false
         ? Switch(
             value: enabled,
-            onChanged: moduleBusy ? null : (v) => _toggleModule(id, v),
+            onChanged: moduleBusy || m["stopping"] == true ? null : (v) => _toggleModule(id, v),
           )
         : null;
     return Card(
@@ -1008,7 +1062,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
                       icon: const Icon(Icons.call_split, size: 20),
                       onPressed: moduleBusy ? null : () => _forkModule(m),
                     ),
-                  if (id == 'music') configure
+                  if (hasDedicatedSettings) configure
                   else if (hasConfig) IconButton(
                       tooltip: uiText("Настроить модуль"),
                       icon: const Icon(Icons.tune, size: 20),
@@ -1069,7 +1123,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
         .whereType<Map>()
         .map((e) => Json.from(e))
         .toList();
-    if (mods.isEmpty) return Text(uiText("Модулей нет"));
+    if (mods.isEmpty && s["module_catalog"] != true) return Text(uiText("Модулей нет"));
     final scheme = Theme.of(context).colorScheme;
     final hasTiers = mods.any((m) => m['tier'] is String);
     final groups = hasTiers
@@ -1102,6 +1156,17 @@ class _OwnerSettingsState extends State<OwnerSettings> {
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(saved!, style: TextStyle(color: scheme.primary)),
+        ),
+      if (s['module_catalog'] == true)
+        OutlinedButton.icon(
+          icon: const Icon(Icons.extension_outlined),
+          label: Text(uiText('Каталог модулей')),
+          onPressed: moduleBusy ? null : () => showDialog<void>(
+            context: context,
+            builder: (_) => ModuleCatalog(api: api, installed: mods, onInstalled: (rows) {
+              if (mounted && settings != null) setState(() => settings!['modules'] = rows);
+            }),
+          ),
         ),
       for (final g in groups)
         if (g.items.isNotEmpty) ...[
@@ -1657,4 +1722,82 @@ class _OwnerSettingsState extends State<OwnerSettings> {
           Expanded(child: panel())
         ]));
   }
+}
+
+class _CinemaKeyField extends StatefulWidget {
+  const _CinemaKeyField({required this.api, required this.configured, required this.onSaved});
+  final ChatApi api;
+  final bool configured;
+  final VoidCallback onSaved;
+
+  @override
+  State<_CinemaKeyField> createState() => _CinemaKeyFieldState();
+}
+
+class _CinemaKeyFieldState extends State<_CinemaKeyField> {
+  final input = TextEditingController();
+  late bool configured = widget.configured;
+  bool saving = false;
+  String? error;
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    final key = input.text.trim();
+    if (key.isEmpty || saving) return;
+    final onSaved = widget.onSaved;
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    try {
+      final result = await widget.api.write('modules/cinema/tmdb-key', {'key': key}, method: 'PUT');
+      if (result['tmdb_key_configured'] != true) throw const FormatException();
+      onSaved();
+      if (!mounted) return;
+      input.clear();
+      setState(() => configured = true);
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = e is ApiFailure && e.code == 'invalid_tmdb_key'
+            ? 'Введите ключ API TMDB v3 из 32 шестнадцатеричных символов.'
+            : 'Не удалось сохранить ключ TMDB. Попробуйте ещё раз.');
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(configured ? uiText('Ключ TMDB задан') : uiText('Ключ TMDB не задан')),
+          const SizedBox(height: 12),
+          TextField(
+            controller: input,
+            enabled: !saving,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            onChanged: (_) => setState(() => error = null),
+            onSubmitted: (_) => save(),
+            decoration: InputDecoration(
+              labelText: uiText('Ключ API TMDB (v3)'),
+              errorText: error == null ? null : uiText(error!),
+              errorMaxLines: 3,
+            ),
+          ),
+          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: saving || input.text.trim().isEmpty ? null : save,
+            child: Text(uiText('Сохранить ключ')),
+          ),
+        ],
+      );
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:clock/clock.dart';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 import 'chat_store.dart';
 import 'chat_source.dart';
@@ -15,6 +16,7 @@ import 'attachment_preview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'chat_message_text.dart';
+import 'interactive_card.dart';
 import 'chat_markers.dart';
 import 'app_prefs.dart';
 import 'chat_api.dart';
@@ -388,7 +390,8 @@ class _ChatState extends State<ChatScreen> {
     if (!widget.active) voiceOpen = false;
   }
   late final api = widget.api ?? ChatApi();
-  late final musicLibrary = MusicLibrary(api, _controlMusic);
+  late final musicLibrary = MusicLibrary(api, _controlMusic,
+      enqueueTracks: (tracks) => music.enqueueFolder('local:music-library', const [], tracks));
   late final music = MusicSession(api)..onGuideConnected = _resumeGuide;
   final _musicScroll = ScrollController();
   String? _setupConversation;
@@ -536,6 +539,7 @@ class _ChatState extends State<ChatScreen> {
   final _imageCache = <String, Uint8List>{};
   final _expandedNotes = <String>{};
   final _busyButtons = <String>{};
+  final _pendingCards = <(String?, String, String)>{};
   late final FocusNode _draftFocus = FocusNode(onKeyEvent: _handleDraftKey);
   WebSocket? socket;
   Timer? reconnect, retry;
@@ -1184,6 +1188,72 @@ class _ChatState extends State<ChatScreen> {
   bool get _isMobilePlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
+  Future<void> _chooseCardItem(String messageId, InteractiveCardView card, String itemId, {bool input = false}) async {
+    final account = store?.active;
+    final busyKey = (account, messageId, card.id);
+    if (!online || accessDenied || !api.sessionCurrent || state['session']?['role'] != 'owner' ||
+        account == null || !_pendingCards.add(busyKey)) return;
+    setState(() {});
+    final path = 'messages/${Uri.encodeComponent(messageId)}';
+    final id = sha256.convert(utf8.encode(jsonEncode(
+        ['card-action', account, messageId, card.id, card.revision, if (input) 'input', itemId]))).toString();
+    bool current() => mounted && store?.active == account && !accessDenied && api.sessionCurrent;
+    void accept(Json reply, {bool acknowledged = false}) {
+      if (!current()) return;
+      final row = reply['message'];
+      if (row is! Map || row['id'] != messageId || row['role'] != 'assistant' || row['cards'] is! List) {
+        throw const FormatException('invalid_card_response');
+      }
+      final next = (row['cards'] as List).whereType<Map>()
+          .where((c) => c['id'] == card.id && c['type'] == 'interactive').firstOrNull;
+      final revision = next?['revision'];
+      if (revision is! int || (acknowledged && revision <= card.revision)) {
+        throw const FormatException('invalid_card_revision');
+      }
+      final cached = ((messages[messageId]?['cards'] as List?) ?? const []).whereType<Map>()
+          .where((c) => c['id'] == card.id && c['type'] == 'interactive').firstOrNull;
+      if (cached?['revision'] is int && cached!['revision'] >= revision) return;
+      store!.edit((s) => ChatStore.accept(s, Json.from(row)));
+    }
+    try {
+      final reply = await api.write('$path/card-action', {
+        'card_id': card.id, 'revision': card.revision, if (input) 'value': itemId else 'item_id': itemId,
+      }, id: id);
+      accept(reply, acknowledged: true);
+    } catch (e) {
+      if (!current()) return;
+      if (e is ApiFailure && (e.status == 401 || e.status == 403)) {
+        denyAccess();
+        return;
+      }
+      // Another device may already have advanced the card, or the acknowledgement was lost.
+      try {
+        accept(await api.get(path));
+      } catch (readError) {
+        if (current() && readError is ApiFailure && (readError.status == 401 || readError.status == 403)) {
+          denyAccess();
+          return;
+        }
+      }
+      if (current()) {
+        final latest = ((messages[messageId]?['cards'] as List?) ?? const []).whereType<Map>()
+            .where((c) => c['type'] == 'interactive' && c['id'] == card.id).firstOrNull;
+        if (e is ApiFailure && e.code == 'card_input_invalid') {
+          notice(uiText('Проверьте ответ в поле карточки.'));
+        } else if (e is ApiFailure && (e.code == 'card_stale' || e.code == 'card_move_invalid')) {
+          notice(uiText('Ход устарел. Проверьте текущее состояние карточки.'));
+        } else if (e is ApiFailure && e.code == 'card_busy') {
+          notice(uiText('Действие с карточкой уже выполняется.'));
+        } else if (latest?['revision'] == card.revision) {
+          notice(uiText('Не удалось обновить карточку. Повторите действие.'));
+        }
+      }
+    } finally {
+      _pendingCards.remove(busyKey);
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _pressMessageButton(String msgId, String data) async {
     final busyKey = '$msgId:$data';
     if (!online || _busyButtons.any((k) => k.startsWith('$msgId:'))) return;
@@ -1789,11 +1859,28 @@ class _ChatState extends State<ChatScreen> {
       if (hasNewspaperCard && (n == 'newspaper.png' || n == 'newspaper.svg')) return false;
       return true;
     }).toList();
-    final stripped = stripSentFileMarkers(source.text, rawAttachments);
+    final cardPayloads = rawCards.whereType<Map>().where((card) =>
+        m['role'] == 'assistant' && card['type'] == 'interactive').toList();
+    final interactive = <InteractiveCardView>[
+      for (final raw in cardPayloads)
+        if (InteractiveCardView.parse(raw) case final view?)
+          if (cardPayloads.where((c) => c['id'] == view.id).length == 1) view,
+    ];
+    var prose = source.text;
+    for (final view in interactive.reversed) {
+      prose = view.removeFallback(prose);
+    }
+    final stripped = stripSentFileMarkers(prose, rawAttachments);
     final extracted = m['role'] == 'assistant'
         ? extractSystemNotes(stripped.text, systemNotes: m['system_notes'])
         : (text: stripped.text, notes: const <String>[]);
-    final text = extracted.text;
+    final unsupported = cardPayloads.length > interactive.length;
+    var displayText = unsupported ? prose : extracted.text;
+    if (displayText.isEmpty && cardPayloads.isNotEmpty && interactive.isEmpty) {
+      displayText = cardPayloads.map((c) => c['fallback'] is String ? c['fallback'] :
+          [c['title'], c['text']].whereType<String>().join('\n')).join('\n');
+    }
+    final text = cardPayloads.isEmpty ? extracted.text : source.text;
     final systemNotes = extracted.notes;
     final archivedFiles = stripped.archivedFiles;
     final time = formatMessageTime(m);
@@ -1808,6 +1895,15 @@ class _ChatState extends State<ChatScreen> {
     final records = rawCards.whereType<Map>().where((card) =>
         !owner && firstContactTypes.contains(card['type']) && card['title'] is String);
     final richWidgets = <Widget>[
+      for (final view in interactive)
+        Padding(
+          key: ValueKey((store?.active, m['id'], view.id)),
+          padding: const EdgeInsets.only(top: 6),
+          child: InteractiveChatCard(view: view, connected: online && !accessDenied && api.sessionCurrent && state['session']?['role'] == 'owner',
+            pending: _pendingCards.contains((store?.active, m['id'], view.id)),
+            onChoose: (itemId) => _chooseCardItem(m['id'], view, itemId),
+            onSubmit: (value) => _chooseCardItem(m['id'], view, value, input: true)),
+        ),
       for (final record in records) FirstContactRecord(card: record, api: api),
       for (final card in rawCards.whereType<Map>())
         if (!owner && card['type'] == 'greeting_postcard' && card['text'] is String)
@@ -1925,9 +2021,10 @@ class _ChatState extends State<ChatScreen> {
             ),
           ]),
         ),
-      if (text.isNotEmpty && !records.any((r) =>
-          text == r['text'] || text == r['title'] || text == "${r['title']}\n${r['text']}"))
-        ChatMessageText(text, useChatMarkers: m['role'] == 'assistant' || m['role'] == 'system'),
+      if (displayText.isNotEmpty && !records.any((r) =>
+          displayText == r['text'] || displayText == r['title'] || displayText == "${r['title']}\n${r['text']}"))
+        if (unsupported) SelectableText(displayText)
+        else ChatMessageText(displayText, useChatMarkers: m['role'] == 'assistant' || m['role'] == 'system'),
       if (!owner && player?['guide'] is List)
         ..._guideTranscript(m['id'], player!['guide']),
     ];
@@ -2171,7 +2268,11 @@ class _ChatState extends State<ChatScreen> {
       ListTile(
           contentPadding: EdgeInsets.symmetric(horizontal: sidePad),
           leading: Stack(clipBehavior: Clip.none, children: [
-            if (waiting) const OmiTypingAvatar(height: 36) else const OmiAvatar(height: 36),
+            ListenableBuilder(
+              listenable: music,
+              builder: (_, __) => OmiLiveAvatar(height: 36, active: widget.active,
+                  typing: waiting, playing: music.playing),
+            ),
             Positioned(right: 0, bottom: 0, child: DecoratedBox(
               decoration: BoxDecoration(color: cs.surface, shape: BoxShape.circle),
               child: Icon(online ? Icons.circle : Icons.circle_outlined,

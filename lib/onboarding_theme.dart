@@ -5,8 +5,9 @@ import 'appearance.dart';
 import 'chat_api.dart';
 
 class OnboardingTheme extends StatefulWidget {
-  const OnboardingTheme({super.key, required this.api, required this.onSaved});
+  const OnboardingTheme({super.key, required this.api, this.appearance, required this.onSaved});
   final ChatApi api;
+  final Appearance? appearance;
   final VoidCallback onSaved;
 
   @override
@@ -14,6 +15,7 @@ class OnboardingTheme extends StatefulWidget {
 }
 
 class _OnboardingThemeState extends State<OnboardingTheme> {
+  late final appearance = widget.appearance ?? Appearance.current;
   final wish = TextEditingController();
   Map<String, Json?>? themes;
   String selected = '';
@@ -64,16 +66,12 @@ class _OnboardingThemeState extends State<OnboardingTheme> {
   }
 
   Future<void> load() => run(() async {
-        final result = await widget.api.get('appearance/themes');
-        final installed = <String, Json?>{'': {}};
-        final specs = result['themes'] as Map? ?? {};
-        for (final name in (result['names'] as List).whereType<String>()) {
-          installed[name] = specs[name] is Map ? Json.from(specs[name]) : null;
-        }
+        await appearance.themes(widget.api);
+        final installed = Map.of(appearance.catalog);
         if (!mounted) return;
         setState(() {
           themes = installed;
-          final active = result['active']?['name'] as String? ?? '';
+          final active = appearance.value['name'] as String? ?? '';
           selected = installed.containsKey(active) ? active : '';
         });
       });
@@ -98,7 +96,7 @@ class _OnboardingThemeState extends State<OnboardingTheme> {
       });
 
   Future<void> apply() => run(() async {
-        await Appearance.current.select(widget.api, selected);
+        await appearance.select(widget.api, selected, preview: themes?[selected]);
         if (mounted) widget.onSaved();
       });
 
@@ -110,7 +108,7 @@ class _OnboardingThemeState extends State<OnboardingTheme> {
       'light' => Brightness.light,
       _ => MediaQuery.platformBrightnessOf(context),
     };
-    final preview = Appearance.current.build(brightness, preview: spec);
+    final preview = appearance.build(brightness, preview: spec);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (themes != null) ...[
         DropdownButtonFormField<String>(

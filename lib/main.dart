@@ -8,6 +8,7 @@ import 'chat_store.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'app_destination.dart';
 import 'app_prefs.dart';
@@ -22,7 +23,7 @@ import 'windows_session.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AppPrefs.current.load();
+  await Appearance.current.restore();
   runApp(const ApogeusApp());
 }
 
@@ -102,12 +103,30 @@ class _WindowsLoginState extends State<WindowsLogin> {
     var server = locugard ? ownerSession.locugardOrigin : ownerSession.directOrigin;
     var identityServer = ownerSession.identity;
     var saving = false;
+    var checking = false;
+    var checked = false;
     String? dialogError;
     await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) {
           final theme = Theme.of(dialogContext);
+          Future<void> probe() async {
+            setDialogState(() {
+              checking = true;
+              checked = false;
+              dialogError = null;
+            });
+            try {
+              await ownerSession.checkDirectServer(server);
+              checked = true;
+            } catch (e) {
+              dialogError = entryFailure(e, uiText("Ошибка подключения."), address: server);
+            } finally {
+              if (dialogContext.mounted) setDialogState(() => checking = false);
+            }
+          }
+
           Future<void> save() async {
             final previousDirect = ownerSession.directOrigin;
             final previousLocugard = ownerSession.locugardOrigin;
@@ -165,15 +184,23 @@ class _WindowsLoginState extends State<WindowsLogin> {
                     TextFormField(
                       key: const ValueKey('server_settings_server_field'),
                       initialValue: server,
-                      onChanged: (value) => server = value,
-                      enabled: !saving,
+                      onChanged: (value) {
+                        server = value;
+                        if (checked || dialogError != null) {
+                          setDialogState(() {
+                            checked = false;
+                            dialogError = null;
+                          });
+                        }
+                      },
+                      enabled: !saving && !checking,
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       textInputAction: locugard
                           ? TextInputAction.next
                           : TextInputAction.done,
                       onFieldSubmitted:
-                          (!locugard && !saving) ? (_) => save() : null,
+                          (!locugard && !saving && !checking) ? (_) => save() : null,
                       decoration: InputDecoration(
                         labelText: uiText("Адрес сервера"),
                         hintText: locugard
@@ -198,6 +225,20 @@ class _WindowsLoginState extends State<WindowsLogin> {
                         ),
                       ),
                     ],
+                    if (!locugard)
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          icon: const Icon(Icons.network_check_outlined),
+                          onPressed: saving || checking ? null : probe,
+                          label: Text(checking ? uiText("Проверяем подключение…") : uiText("Проверить сервер")),
+                        ),
+                      ),
+                    if (checked)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(uiText("Канал владельца отвечает. Для входа введите токен.")),
+                      ),
                     if (dialogError != null) ...[
                       const SizedBox(height: 12),
                       Text(
@@ -217,7 +258,7 @@ class _WindowsLoginState extends State<WindowsLogin> {
                 child: Text(uiText("Отмена")),
               ),
               FilledButton(
-                onPressed: saving ? null : save,
+                onPressed: saving || checking ? null : save,
                 child: Text(
                   saving ? uiText("Сохранение…") : uiText("Сохранить"),
                 ),
@@ -293,14 +334,25 @@ class _WindowsLoginState extends State<WindowsLogin> {
     }
   }
 
-  String entryFailure(Object error, String fallback) {
+  String entryFailure(Object error, String fallback, {String? address}) {
     if (error is FormatException) return error.message;
+    if (error is StateError) return error.message;
     if (error is HandshakeException) {
       return uiText("Сертификат сервера не принят. Проверьте доверие к локальному центру сертификации и имя сервера, затем повторите вход.");
     }
     if (error is SocketException ||
         error is TimeoutException ||
         error.toString().contains('ClientException')) {
+      if (!ownerSession.useLocuGard) {
+        final host = Uri.parse(address ?? ownerSession.directOrigin).host;
+        if (['localhost', '127.0.0.1', '::1'].contains(host)) {
+          if (defaultTargetPlatform == TargetPlatform.android) {
+            return uiText("Этот адрес ведёт на телефон. Если Apogeus запущен на другом устройстве, укажите его HTTPS-адрес в настройках сервера и повторите проверку.");
+          }
+          return uiText("Локальный сервер недоступен. В папке Apogeus запустите python -m apogeus --home <home> run для экземпляра с прямым каналом и повторите проверку.");
+        }
+        return uiText("Сервер недоступен. Проверьте его HTTPS-адрес и порт в настройках сервера, убедитесь, что Apogeus запущен, и повторите проверку.");
+      }
       return uiText("Сервер недоступен. Проверьте адрес, сеть и запуск выбранной службы, затем повторите вход.");
     }
     return '$fallback ${uiError(error)}';
@@ -337,38 +389,6 @@ class _WindowsLoginState extends State<WindowsLogin> {
     }
   }
 
-  Widget _targetCard(
-    ThemeData theme,
-    List<({String label, String value})> entries,
-  ) =>
-      Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: theme.colorScheme.outlineVariant),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (var i = 0; i < entries.length; i++) ...[
-              if (i > 0) const SizedBox(height: 6),
-              Text(
-                entries[i].label,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              Text(
-                entries[i].value,
-                style: theme.textTheme.bodyMedium,
-              ),
-            ],
-          ],
-        ),
-      );
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: ownerSession,
@@ -381,10 +401,9 @@ class _WindowsLoginState extends State<WindowsLogin> {
           final locugard = ownerSession.useLocuGard;
           final p = ownerSession.pairing;
           final paired = ownerSession.hasDeviceId;
-          final locugardOrigin = ownerSession.locugardOrigin.trim();
-          final identityOrigin = ownerSession.identity.trim();
-          final locugardConfigured =
-              locugardOrigin.isNotEmpty && identityOrigin.isNotEmpty;
+          final serverConfigured = locugard
+              ? ownerSession.locugardOrigin.trim().isNotEmpty && ownerSession.identity.trim().isNotEmpty
+              : ownerSession.directOrigin.trim().isNotEmpty;
           final theme = Theme.of(context);
           return Scaffold(
             body: Stack(
@@ -418,14 +437,14 @@ class _WindowsLoginState extends State<WindowsLogin> {
                             ),
                             const SizedBox(height: 16),
                           ],
-                          if (!locugard) ...[
-                            _targetCard(theme, [
-                              (
-                                label: uiText("Сервер"),
-                                value: ownerSession.directOrigin,
-                              ),
-                            ]),
-                            const SizedBox(height: 12),
+                          if (!serverConfigured && p == null)
+                            ActionChip(
+                              avatar: const Icon(Icons.settings_outlined, size: 16),
+                              label: Text(uiText("Сервер не настроен")),
+                              tooltip: uiText("Настройки сервера"),
+                              onPressed: busy ? null : openServerSettings,
+                            ),
+                          if (!locugard && serverConfigured) ...[
                             TextField(
                                 controller: credential,
                                 enabled: !busy,
@@ -445,36 +464,8 @@ class _WindowsLoginState extends State<WindowsLogin> {
                                     ? uiText("Проверяем подключение…")
                                     : uiText("Подключиться"))),
                           ],
-                          if (locugard && !locugardConfigured && p == null) ...[
-                            Text(uiText("Настройте адреса LocuGard"),
-                                style: theme.textTheme.titleMedium,
-                                textAlign: TextAlign.center),
-                            const SizedBox(height: 8),
-                            Text(
-                                uiText(
-                                    "Укажите адрес сервера и адрес службы входа LocuGard, прежде чем входить."),
-                                textAlign: TextAlign.center),
-                            const SizedBox(height: 16),
-                            FilledButton(
-                              onPressed: busy ? null : openServerSettings,
-                              child: Text(uiText("Настроить серверы")),
-                            ),
-                          ],
-                          if (locugard && locugardConfigured && p == null) ...[
-                            _targetCard(theme, [
-                              (
-                                label: uiText("Сервер"),
-                                value: locugardOrigin,
-                              ),
-                              (
-                                label: uiText("Служба входа"),
-                                value: identityOrigin,
-                              ),
-                            ]),
-                            const SizedBox(height: 16),
-                          ],
                           if (locugard &&
-                              locugardConfigured &&
+                              serverConfigured &&
                               !paired &&
                               p == null) ...[
                             Text(uiText("Подключение устройства"),
@@ -516,7 +507,7 @@ class _WindowsLoginState extends State<WindowsLogin> {
                               ),
                             ]),
                           ] else if (locugard &&
-                              locugardConfigured &&
+                              serverConfigured &&
                               paired) ...[
                             FilledButton(
                               onPressed: busy ? null : login,
@@ -532,7 +523,7 @@ class _WindowsLoginState extends State<WindowsLogin> {
                               child:
                                   Text(uiText("Привязать заново через браузер")),
                             ),
-                          ] else if (locugard && locugardConfigured) ...[
+                          ] else if (locugard && serverConfigured) ...[
                             FilledButton(
                               onPressed: busy ? null : pair,
                               child: Text(busy

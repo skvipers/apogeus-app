@@ -7,6 +7,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'appearance.dart';
 import 'app_prefs.dart';
 import 'chat_markers.dart';
+import 'attachment_preview.dart' show openMarkdownLink;
 
 KeyEventResult handleChatSendKey(
     KeyEvent event, TextEditingController ctrl, VoidCallback onSend) {
@@ -61,12 +62,8 @@ class ChatMessageText extends StatelessWidget {
               builders: {if (useChatMarkers) chatMarkerTag: ChatMarkerBuilder()},
               paddingBuilders: {if (useChatMarkers) 'blockquote': LiteralQuoteMarkers()},
               data: text,
-              onTapLink: openProjectFile == null ? null : (_, href, __) {
-                final uri = Uri.tryParse(href ?? '');
-                if (uri != null && !uri.hasScheme && !uri.hasAuthority && uri.path.isNotEmpty) {
-                  openProjectFile!(uri.path);
-                }
-              },
+              onTapLink: (_, href, __) => openMarkdownLink(context, href,
+                  openProjectFile: openProjectFile),
               styleSheet:
                   MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
                 code: TextStyle(

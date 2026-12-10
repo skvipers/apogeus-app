@@ -9,7 +9,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 
 import 'appearance.dart';
 import 'chat_api.dart';
-import 'windows_session.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 enum AttachmentView { image, markdown, text, download }
 
@@ -48,12 +48,28 @@ Future<void> openDocumentLink(String url) async {
   if (uri == null ||
       !['http', 'https'].contains(uri.scheme) ||
       uri.host.isEmpty) {
-    throw  FormatException(uiText("Нет корректной ссылки"));
+    throw FormatException(uiText("Нет корректной ссылки"));
   }
-  if (Platform.isWindows) {
-    await Process.start('explorer.exe', [uri.toString()]);
-  } else {
-    await WindowsSession.openExternalUrl(uri.toString());
+  if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+    throw StateError(uiText("Не удалось открыть ссылку."));
+  }
+}
+
+Future<void> openMarkdownLink(BuildContext context, String? href,
+    {ValueChanged<String>? openProjectFile}) async {
+  if (href == null) return;
+  try {
+    final uri = Uri.parse(href);
+    if (openProjectFile != null && !uri.hasScheme && !uri.hasAuthority && uri.path.isNotEmpty) {
+      openProjectFile(uri.path);
+      return;
+    }
+    await openDocumentLink(href);
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(uiText("Не удалось открыть ссылку."))));
+    }
   }
 }
 
@@ -85,17 +101,7 @@ class DocumentMarkdown extends StatelessWidget {
         ),
       ),
       imageBuilder: (uri, title, alt) => Text(alt ?? title ?? uri.toString()),
-      onTapLink: (_, href, __) async {
-        if (href == null) return;
-        try {
-          await openDocumentLink(href);
-        } catch (_) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-                 SnackBar(content: Text(uiText("Не удалось открыть ссылку."))));
-          }
-        }
-      },
+      onTapLink: (_, href, __) => openMarkdownLink(context, href),
     ));
   }
 }

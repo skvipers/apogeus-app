@@ -3,8 +3,11 @@ import 'package:apogeus_app/chat_api.dart';
 import 'package:apogeus_app/onboarding_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'fixtures/no_preferences_directory.dart';
 
 class _ThemeApi extends ChatApi {
+  @override
+  bool get sessionCurrent => true;
   final mint = <String, dynamic>{
     'name': 'Мята',
     'light': {'seed': '#317764'},
@@ -37,6 +40,7 @@ class _ThemeApi extends ChatApi {
 void main() {
   testWidgets('theme generation is explicit and preview precedes application',
       (tester) async {
+    useInMemoryPreferences();
     final api = _ThemeApi();
     addTearDown(api.client.close);
     addTearDown(() => Appearance.current.value = {});
@@ -52,11 +56,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Мята'), findsWidgets);
     expect(api.writes, ['appearance/themes/generate']);
-    expect(Appearance.current.value, isEmpty);
+    expect(Appearance.current.value['name'], 'Domestic');
     expect(saved, isFalse);
     await tester.tap(find.text('Применить тему'));
     await tester.pumpAndSettle();
     expect(Appearance.current.value, api.mint);
+    expect(api.writes, ['appearance/themes/generate']);
     expect(saved, isTrue);
   });
 }

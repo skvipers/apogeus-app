@@ -56,6 +56,18 @@ All paths below are relative to `/api/v1`. HTTP uses UTF-8 JSON except for file 
 
 The core generates and persists `instance_id` for the instance and `assistant_id` for the assistant once. The mock server uses a fixed pair. After a rename, the client receives the active name from the snapshot or a `settings.updated` event. Saved IDs, message links, and the text of earlier messages remain valid.
 
+### Model-authored interactive cards
+
+The owner channel includes the current public state of a model-authored card in the assistant message's `cards` array. The server keeps the transition graph. Both a checklist and a game use the same presentation:
+
+```json
+{"type":"interactive","version":1,"id":"packing","revision":0,"layout":"list","columns":1,"title":"Packing list","text":"","items":[{"id":"tea","label":"☐ Tea","enabled":true}],"fallback":"Packing list\n☐ Tea"}
+```
+
+The client renders plain text and native buttons in a list or a grid of up to five columns. Grid cells have accessible row and column labels. Only enabled items in a connected owner session accept input. The original message's text includes the fallback at the end; clients supporting the card remove that exact suffix from the displayed prose. An unsupported version remains readable as text.
+
+An item sends `POST /api/v1/messages/<id>/card-action` with `card_id`, `revision` and `item_id`. Retries for the same selection use the same idempotency key. A move returns the updated original row in `message`. The open chat also receives `message.updated`. A stale selection or an uncertain result can be reconciled via owner-only `GET /api/v1/messages/<id>`, which returns the same envelope. Read-only history preserves the last received state while offline. [Renderer and chat tests](test/interactive_card_test.dart)
+
 ## Synchronization, Retries, and Errors
 
 On sign-in, the client fetches `session`, then `snapshot`, stores the snapshot together with `cursor`, and subscribes with `after=cursor`. `cursor` is a string separate from message `seq`. The server builds the snapshot and cursor at a single log boundary; object updates and event writes are committed atomically. Example event:

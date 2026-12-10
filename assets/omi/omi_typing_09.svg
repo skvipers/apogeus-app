@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="145" viewBox="0 0 340 145">
+<circle cx="170" cy="68" r="63" stroke="#C9BFA9" fill="none" stroke-dasharray="2 5"/>
+<circle cx="170" cy="68" r="50" fill="#D9D0BA"/>
+<ellipse cx="170" cy="137" rx="36.39" ry="4" fill="#A99A7F" opacity=".3"/>
+<g transform="translate(0 1.39)"><path d="M167 112 C173.42 122 150.07 125 163.07 136 C141.07 126 145.23 117 154 108Z" fill="#FF7615"/>
+<path d="M113 70C113 29 146 12 178 17C217 22 230 51 228 77C225 107 199 119 165 116C130 114 112 97 113 70Z" fill="#F7EFDF" stroke="#B8AA92" stroke-width="1.5"/>
+<path d="M127 68C129 40 157 30 183 34C207 37 220 54 217 78C214 98 194 106 168 104C143 102 125 91 127 68Z" fill="#262D32"/><path d="M 152.92 64.42 Q 154.02 68 152.92 71.58" fill="none" stroke="#FF9D35" stroke-width="6" stroke-linecap="round"/><path d="M 188.92 64.42 Q 190.02 68 188.92 71.58" fill="none" stroke="#FF9D35" stroke-width="6" stroke-linecap="round"/></g><circle cx="235" cy="45" r="2.10" fill="#FF7615" opacity="0.25"/><circle cx="245" cy="45" r="2.10" fill="#FF7615" opacity="0.25"/><circle cx="255" cy="45" r="3.00" fill="#FF7615" opacity="1.00"/>
+</svg>

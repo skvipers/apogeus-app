@@ -10,7 +10,7 @@
 
 ## Connecting a Device
 
-Select **Direct** on the sign-in screen. Open the gear in the upper-right corner to change the Apogeus server address. The default `http://127.0.0.1:8766` connects to a server on the same computer. On another computer or a phone, use the HTTPS address of the server. Save, check the displayed address, paste the token from `secrets/owner-<id>.token`, and select **Connect**. The address is saved across restarts. The token stays in memory until sign-out or process exit.
+Select **Direct** on the sign-in screen. Open the gear in the upper-right corner to change the Apogeus server address. The default `http://127.0.0.1:8766` connects to a server on the same computer. On another computer or a phone, use the HTTPS address of the server. To test the address, select **Check server** in settings. Save the settings, paste the token from `secrets/owner-<id>.token`, and select **Connect**. The address is saved across restarts. The token stays in memory until sign-out or process exit.
 
 For **LocuGard**, open the same settings and enter both HTTPS addresses: the Apogeus owner channel and the LocuGard identity service. Save, then pair or sign in. To return to connection settings after signing in, use **Sign out and switch connection**.
 

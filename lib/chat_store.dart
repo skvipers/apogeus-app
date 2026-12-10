@@ -133,6 +133,17 @@ class ChatStore {
 
   static void accept(Json s, Json message, {bool replace = true}) {
     final messages = s['messages'] as Json;
+    final previous = messages[message['id']];
+    // An HTTP acknowledgement and WebSocket replay can arrive in either order.
+    // A card revision is monotonic for the lifetime of its parent message.
+    if (previous is Map && previous['cards'] is List) {
+      for (final old in (previous['cards'] as List).whereType<Map>()) {
+        if (old['type'] != 'interactive' || old['revision'] is! int) continue;
+        final next = (message['cards'] as List?)?.whereType<Map>().where(
+          (c) => c['type'] == 'interactive' && c['id'] == old['id']).firstOrNull;
+        if (next == null || next['revision'] is! int || next['revision'] < old['revision']) return;
+      }
+    }
     if (replace || !messages.containsKey(message['id'])) {
       messages[message['id']] = message;
     }
@@ -167,6 +178,9 @@ class ChatStore {
             break;
           case 'action.updated':
             s['actions'][data['id']] = data;
+            break;
+          case 'modules.updated':
+            if (s['session'] is Map) s['session']['commands'] = data['commands'];
             break;
           case 'settings.updated':
             s['name'] = data['effective_assistant_name'];

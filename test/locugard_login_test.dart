@@ -1,10 +1,24 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:apogeus_app/windows_session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+class _PairedAndroidSession extends WindowsSession {
+  _PairedAndroidSession(Directory profile, this.identityClient)
+      : super(profileDirectory: profile);
+
+  final http.Client identityClient;
+
+  @override
+  Future<Map<String, dynamic>> authenticateAndroidDevice(
+          http.Client client, String device) =>
+      super.authenticateAndroidDevice(identityClient, device);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -25,6 +39,7 @@ void main() {
   late http.Client client;
   late bool cancelled;
   late int verifyStatus;
+  late String rejection;
 
   setUp(() {
     options = {
@@ -37,6 +52,7 @@ void main() {
     calls = [];
     cancelled = false;
     verifyStatus = 200;
+    rejection = '{}';
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       if (call.method == 'sign') {
@@ -75,7 +91,7 @@ void main() {
         'audience': 'apogeus',
       });
       return http.Response(
-          verifyStatus == 200 ? '{"accepted":true}' : '{}', verifyStatus);
+          verifyStatus == 200 ? '{"accepted":true}' : rejection, verifyStatus);
     });
   });
   tearDown(() {
@@ -94,6 +110,41 @@ void main() {
         session.authenticateAndroidDevice(client, 'device'),
         throwsStateError);
     expect(requests, ['/auth/app/login/options']);
+  });
+  test('paired Android login prompts only for the passkey; offline unlock prompts locally', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final dir = await Directory.systemTemp.createTemp('apogeus-android-login-');
+    addTearDown(() => dir.delete(recursive: true));
+    const channelOrigin = 'https://chat.example:8766';
+    await File.fromUri(dir.uri.resolve('connection.json')).writeAsString(jsonEncode({
+      'locugard': true,
+      'channel_origin': channelOrigin,
+      'identity_origin': identity,
+      'device_ids': {identity: 'device'},
+      'verified_origin': channelOrigin,
+      'verified_identity': identity,
+      'verified_locugard': true,
+      'verified_session': 'cached-owner',
+    }));
+    final paired = _PairedAndroidSession(dir, client);
+    cancelled = true;
+    await expectLater(paired.login(), throwsStateError);
+    expect(calls, ['sign', 'getPasskeyAssertion']);
+    expect(requests, ['/auth/app/login/options']);
+    expect(paired.ready, isFalse);
+    expect(paired.token, isNull);
+
+    calls.clear();
+    var consent = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return consent;
+    });
+    await expectLater(paired.unlockCachedSession(), throwsStateError);
+    consent = true;
+    expect(await paired.unlockCachedSession(), 'cached-owner');
+    expect(calls, ['verifyUser', 'verifyUser']);
   });
   for (final entry in {
     'rpId': 'another.example',
@@ -116,5 +167,18 @@ void main() {
         session.authenticateAndroidDevice(client, 'device'),
         throwsStateError);
     expect(requests, ['/auth/app/login/options', '/auth/app/login/verify']);
+  });
+  test('explains a passkey rejection and keeps unknown 403s distinct', () async {
+    verifyStatus = 403;
+    for (final (body, detail) in [
+      ('{"error":"user_verification_required"}', 'passkey'),
+      ('{"error":"another_error"}', 'HTTP 403'),
+      ('<html>Forbidden</html>', 'HTTP 403'),
+    ]) {
+      rejection = body;
+      await expectLater(session.authenticateAndroidDevice(client, 'device'),
+          throwsA(isA<StateError>().having((e) => e.message, 'message', contains(detail))));
+      expect(session.ready, isFalse);
+    }
   });
 }

@@ -47,7 +47,19 @@ KeyAction resolveSendKeyAction({
 }
 
 class AppPrefs extends ChangeNotifier {
+  AppPrefs({this.directory});
+  final Directory? directory;
   static final current = AppPrefs();
+  Map<String, dynamic>? _deviceTheme;
+  bool _syncTheme = false;
+  Map<String, dynamic>? get deviceTheme => _deviceTheme;
+  bool get syncTheme => _syncTheme;
+
+  Future<void> saveAppearance(Map<String, dynamic> theme, bool sync) {
+    _deviceTheme = Map.of(theme);
+    _syncTheme = sync;
+    return _save();
+  }
 
   SendShortcut _sendShortcut = SendShortcut.enter;
   bool _splitLayout = true;
@@ -88,7 +100,7 @@ class AppPrefs extends ChangeNotifier {
   }
 
   Future<File> _file([Directory? dir]) async {
-    final root = dir ?? await getApplicationSupportDirectory();
+    final root = dir ?? directory ?? await getApplicationSupportDirectory();
     return File('${root.path}${Platform.pathSeparator}client_prefs.json');
   }
 
@@ -99,6 +111,10 @@ class AppPrefs extends ChangeNotifier {
       if (await f.exists()) {
         final raw = jsonDecode(await f.readAsString());
         if (raw is Map) {
+          _syncTheme = raw['sync_theme'] == true;
+          if (raw['device_theme'] case final Map theme) {
+            _deviceTheme = Map<String, dynamic>.from(theme);
+          }
           uiLanguage.value = raw['language'] == 'en' ? 'en' : 'ru';
           _sendShortcut = raw['send_shortcut'] == 'ctrl_enter'
               ? SendShortcut.ctrlEnter
@@ -139,6 +155,8 @@ class AppPrefs extends ChangeNotifier {
       final f = await _file(dir);
       await f.parent.create(recursive: true);
       await f.writeAsString(jsonEncode({
+        'sync_theme': syncTheme,
+        if (deviceTheme != null) 'device_theme': deviceTheme,
         'language': uiLanguage.value,
         'send_shortcut':
             _sendShortcut == SendShortcut.ctrlEnter ? 'ctrl_enter' : 'enter',
