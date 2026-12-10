@@ -1,5 +1,9 @@
-# Flutter UI
+# Apogeus app agent guide
 
-Use the shared field styling from `lib/appearance.dart` for every new input and selector. For dropdown fields, use `DropdownButtonFormField` with an `InputDecoration` and take the menu surface from the active color scheme.
+This repository owns the Flutter client for Windows and Android. UI code lives in `lib/`, widget tests in `test/` and platform-specific code in `windows/` and `android/`. The Owner Channel and its wire contract live in [the server](https://github.com/skvipers/apogeus). Compare both ends when changing an API call.
 
-Check the label, fill, outline, keyboard focus, and open menu in Domestic Computing and Midnight Instrument wherever the field appears, including sign-in and settings when both use it.
+Use the shared field styling in `lib/appearance.dart` for every input and selector. For dropdowns, use `DropdownButtonFormField` with `InputDecoration` and the active scheme's menu surface. Check label, fill, outline, keyboard focus and the expanded menu in Domestic Computing and Midnight Instrument at every affected entry point, including sign-in and settings. [UI acceptance guide](https://github.com/skvipers/apogeus/blob/main/docs/UI.md)
+
+Run `flutter analyze` and the affected widget tests. Record which parts of an owner workflow used a simulated API or need a real device in the shared [feature register](https://github.com/skvipers/apogeus/blob/main/docs/FEATURES.md).
+
+For releases, `tools/release.ps1` builds both signed packages from one build number in `pubspec.yaml`. The output feed is `build/release-feed/`. [Signing and build instructions](README.md#building-the-release-feed-on-windows) · [Publishing and in-app rollout](https://github.com/skvipers/apogeus/blob/main/docs/RELEASES.md)
