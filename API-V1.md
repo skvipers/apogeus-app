@@ -68,6 +68,10 @@ The client renders plain text and native buttons in a list or a grid of up to fi
 
 An item sends `POST /api/v1/messages/<id>/card-action` with `card_id`, `revision` and `item_id`. Retries for the same selection use the same idempotency key. A move returns the updated original row in `message`. The open chat also receives `message.updated`. A stale selection or an uncertain result can be reconciled via owner-only `GET /api/v1/messages/<id>`, which returns the same envelope. Read-only history preserves the last received state while offline. [Renderer and chat tests](test/interactive_card_test.dart)
 
+Optional `compact` carries a built-in icon name, a short title and the rendered detail string for a local pin. Store this alongside the card revision. Newer clients place a matching `story` prefix in the narration column. Cards with `refreshable: true` accept `refresh: true` in place of `item_id`. Use a new idempotency key for each deliberate refresh. The response contains the original updated message or a pending `confirmation` ID. After approval, follow `message.updated`.
+
+Owner sessions can read `GET /api/v1/permissions` and revoke a saved choice with `POST /api/v1/permissions/<id>/revoke` and an empty JSON object. A saved public GET permission covers the endpoint and query names. Values may change.
+
 ## Synchronization, Retries, and Errors
 
 On sign-in, the client fetches `session`, then `snapshot`, stores the snapshot together with `cursor`, and subscribes with `after=cursor`. `cursor` is a string separate from message `seq`. The server builds the snapshot and cursor at a single log boundary; object updates and event writes are committed atomically. Example event:
@@ -94,7 +98,7 @@ HTTP errors have the shape `{"error":{"code":"revision_conflict","message":"Sett
 
 In v1, the owner has one shared conversation with the assistant. Owner private messages in Telegram and their replies appear in the app once. App history records `origin`, and each reply is delivered to the originating channel. Writing to shared history does not by itself forward messages to Telegram. Guest conversations are isolated. For an initiative message, the core creates a single record with `origin=core`; Telegram delivery is governed by core notification settings.
 
-A confirmation card shares the same `action_id` across both channels. The first valid decision atomically resolves the pending state; a simultaneous click in the other channel sees the outcome of the first operation. Before executing, the core re-verifies the owner, expiration, state, and permissions. For external actions and high-risk actions, `always` is omitted. Telegram `callback_data` is translated inside the adapter.
+A confirmation card shares the same `action_id` across both channels. The first valid decision atomically resolves the pending state; a simultaneous click in the other channel sees the outcome of the first operation. Before executing, the core re-verifies the owner, expiration, state, and permissions. Only display choices offered by the server. Eligible public GET requests can offer scoped approval. Telegram `callback_data` is translated inside the adapter.
 
 ## Mock and Pre-Integration Acceptance
 

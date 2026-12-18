@@ -88,7 +88,7 @@ class FakeApi extends ChatApi {
 }
 
 void main() {
-  testWidgets('phone shows source labels in history, semantics and reply previews', (tester) async {
+  testWidgets('phone shows source badges in history and labels in semantics and reply previews', (tester) async {
     final dir = Directory.systemTemp.createTempSync('apogeus-message-source-');
     final api = FakeApi(), draft = TextEditingController();
     const module = 'Напоминания о встречах и событиях';
@@ -119,16 +119,24 @@ void main() {
     try {
       await open();
       expect(find.text(module), findsOneWidget);
-      expect(find.text('Модуль'), findsOneWidget);
-      expect(find.text('Система'), findsOneWidget);
-      expect(find.text('Инициатива'), findsOneWidget);
+      for (final status in ['Модуль', 'Система', 'Инициатива']) {
+        expect(find.text(status), findsNothing);
+        expect(find.byTooltip(status), findsOneWidget);
+      }
+      expect(find.byIcon(Icons.extension_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.bolt_outlined), findsOneWidget);
+      await tester.longPress(find.byTooltip('Система'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Система', findRichText: true), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.bySemanticsLabel(RegExp('Система')), findsWidgets);
       expect(find.text(quoted), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       api.available = false;
       await open();
-      expect(find.text('Модуль'), findsOneWidget);
+      expect(find.byTooltip('Модуль'), findsOneWidget);
       expect(find.text(quoted), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox());

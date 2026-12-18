@@ -109,6 +109,178 @@ class CardApi extends FakeApi {
 }
 
 void main() {
+  test('only an exact story prefix moves out of the card', () {
+    final old = {...checklist(0), 'text': 'First\nNext'};
+    expect(InteractiveCardView.parse(old)!.text, 'First\nNext');
+    final mismatch = InteractiveCardView.parse({...old, 'story': 'Fir'})!;
+    expect(mismatch.story, isEmpty);
+    expect(mismatch.text, 'First\nNext');
+    final only = InteractiveCardView.parse({...old, 'story': old['text']})!;
+    expect(only.text, isEmpty);
+    expect(only.story, old['text']);
+  });
+
+  test('compact icons are local and older cards retain their title', () {
+    final old = CardStrip.fromCard(checklist(0));
+    expect(old.caption, 'Weekend');
+    expect(old.icon, Icons.push_pin);
+    final unknown = CardStrip.fromCard({...checklist(0), 'compact': {
+      'title': '🌦️ Weather', 'detail': '☀️ 18 °C', 'icon': 'https://invalid/icon.svg'
+    }});
+    expect(unknown.icon, Icons.push_pin);
+    expect(unknown.caption, 'Weather · 18 °C');
+  });
+
+  testWidgets('multiple pins share a strip outside the restored history window', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('card-history-');
+    final draft = TextEditingController();
+    final api = CardApi();
+    final other = {...checklist(0), 'id': 'second', 'title': 'Another list',
+      'compact': {'icon': 'backpack', 'title': 'Kit', 'detail': '3 items'}};
+    api.accepted['reply-1']!['cards'] = [checklist(0), other];
+    final strip = find.byKey(const ValueKey('pinned-card-strip'));
+    Future<void> open() async {
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(body: ChatScreen(draft: draft, api: api, storageDirectory: dir))));
+      await tester.pumpAndSettle();
+    }
+
+    try {
+      await open();
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byIcon(Icons.push_pin_outlined).last);
+        await tester.pumpAndSettle();
+      }
+      expect(strip, findsNothing);
+      api.ws.controller.add(jsonEncode({'type': 'resync_required'}));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+      api.accepted.remove('reply-1');
+      await open();
+      expect(strip, findsOneWidget);
+      expect(find.text('Weekend'), findsOneWidget);
+      await tester.tap(find.descendant(of: strip, matching: find.byIcon(Icons.push_pin)));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.backpack_outlined), findsOneWidget);
+      await tester.tap(find.text('Kit · 3 items'));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: strip, matching: find.text('Kit · 3 items')), findsOneWidget);
+      expect(find.descendant(of: strip, matching: find.byIcon(Icons.backpack_outlined)), findsOneWidget);
+      await tester.tap(find.descendant(of: strip, matching: find.byIcon(Icons.close)));
+      await tester.pumpAndSettle();
+      expect(find.text('Weekend'), findsOneWidget);
+      expect(find.descendant(of: strip, matching: find.byIcon(Icons.refresh)), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      draft.dispose();
+      api.client.close();
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('pin follows visibility and refreshes the same card, $brightness', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('card-pins-');
+      final draft = TextEditingController();
+      final api = CardApi();
+      Json source(int revision) => row({...checklist(revision), 'refreshable': true, 'updated_at': 1780000000,
+        'compact': {'icon': 'cart', 'title': '🛒 List', 'detail': '$revision/1'}});
+      api.accepted['reply-1'] = source(0);
+      api.accepted['q']!['text'] = List.filled(90, 'Previous conversation').join('\n');
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(brightness == Brightness.dark ? 390 : 1200, 760);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final strip = find.byKey(const ValueKey('pinned-card-strip'));
+      Finder inside(Finder item) => find.descendant(of: strip, matching: item);
+      try {
+        await tester.pumpWidget(MaterialApp(theme: Appearance.current.build(brightness),
+          home: Scaffold(body: ChatScreen(draft: draft, api: api, storageDirectory: dir))));
+        await tester.pump(); await tester.pump();
+        await tester.tap(find.byIcon(Icons.push_pin_outlined));
+        await tester.pumpAndSettle();
+        expect(strip, findsNothing);
+        final scroll = tester.widget<ListView>(find.byType(ListView).first).controller!;
+        scroll.jumpTo(500);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(strip).height, 48);
+        expect(inside(find.byIcon(Icons.shopping_cart_outlined)), findsOneWidget);
+        expect(inside(find.text('List · 0/1')), findsOneWidget);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        for (final scale in [1.25, 1.5, 1.0]) {
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          await tester.pumpAndSettle();
+          expect(tester.getSize(strip).height, 48);
+          expect(inside(find.byTooltip('List · 0/1')), findsOneWidget);
+          expect(inside(find.byIcon(Icons.refresh)).hitTestable(), findsOneWidget);
+        }
+        await tester.tap(inside(find.byIcon(Icons.refresh)));
+        await tester.pump();
+        expect(api.requests.single.data, {'card_id': 'weekend', 'revision': 0, 'refresh': true});
+        api.ack.complete({'message': source(1)});
+        await tester.pumpAndSettle();
+        expect(inside(find.text('List · 1/1')), findsOneWidget);
+        api.ws.controller.add(jsonEncode({
+          'cursor': 'newer', 'type': 'message.updated',
+          'data': row({...checklist(2), 'compact': {'icon': 'cart', 'title': 'List', 'detail': '0/1'}})
+        }));
+        await tester.pumpAndSettle();
+        expect(inside(find.text('List · 0/1')), findsOneWidget);
+        await tester.tap(inside(find.text('List · 0/1')));
+        await tester.pumpAndSettle();
+        expect(find.descendant(of: find.byType(Dialog), matching: find.text('✓ Packed tea 2')), findsOneWidget);
+        await tester.tap(find.byType(CloseButton));
+        await tester.pumpAndSettle();
+        scroll.jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(strip, findsNothing);
+        expect(find.text('✓ Packed tea 2'), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.push_pin));
+        await tester.pumpAndSettle();
+        scroll.jumpTo(500);
+        await tester.pumpAndSettle();
+        expect(strip, findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        draft.dispose(); api.client.close(); dir.deleteSync(recursive: true);
+      }
+    });
+
+    testWidgets('story stays outside the board on resize, $brightness', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('card-story-');
+      final draft = TextEditingController();
+      final api = CardApi();
+      const story = 'First move.\nSecond move.';
+      final card = {...board(), 'story': story, 'text': '$story\nDraw.',
+        'fallback': 'Board\n$story\nDraw.\nX\nO'};
+      api.accepted['reply-1'] = {...row(card), 'text': card['fallback']};
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      try {
+        await tester.pumpWidget(MaterialApp(theme: Appearance.current.build(brightness),
+          home: Scaffold(body: ChatScreen(draft: draft, api: api, storageDirectory: dir))));
+        await tester.pump(); await tester.pump();
+        final history = find.text(story);
+        final field = find.byType(InteractiveChatCard);
+        expect(history, findsOneWidget);
+        expect(find.descendant(of: field, matching: history), findsNothing);
+        expect(find.descendant(of: field, matching: find.text('Draw.')), findsOneWidget);
+        expect(tester.getRect(history).right, lessThan(tester.getRect(field).left));
+        tester.view.physicalSize = const Size(390, 900);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(history).bottom, lessThanOrEqualTo(tester.getRect(field).top));
+        expect(find.textContaining('First move.'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        draft.dispose(); api.client.close(); dir.deleteSync(recursive: true);
+      }
+    });
+  }
+
   test(
       'invalid or unknown version falls back to text; only the full fallback suffix is removed',
       () {

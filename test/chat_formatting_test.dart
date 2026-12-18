@@ -1,15 +1,51 @@
 import 'dart:io';
 
 import 'package:apogeus_app/app_prefs.dart';
+import 'package:apogeus_app/appearance.dart';
 import 'package:apogeus_app/chat.dart';
 import 'package:apogeus_app/chat_message_text.dart';
 import 'package:apogeus_app/chat_source.dart';
 import 'package:apogeus_app/ui_strings.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('source badge shows the localized status on hover in both themes', (tester) async {
+    final previous = uiLanguage.value;
+    addTearDown(() => uiLanguage.value = previous);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    for (final brightness in Brightness.values) {
+      for (final scale in [1.0, 1.25, 1.5]) {
+        uiLanguage.value = brightness == Brightness.light ? 'ru' : 'en';
+        final status = brightness == Brightness.light ? 'Инициатива · Nano Brain' : 'Initiative · Nano Brain';
+        const metadata = {'kind': 'initiative', 'module_id': 'nanobrain', 'label': 'Nano Brain'};
+        final source = messageSource({'role': 'assistant', 'source': metadata}, 'Omi');
+        await tester.pumpWidget(MaterialApp(
+          theme: Appearance.current.build(brightness),
+          home: Scaffold(body: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: Center(child: ChatAuthor(source, metadata: metadata)),
+          )),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text('Omi'), findsOneWidget);
+        expect(find.text(status, findRichText: true), findsNothing);
+        expect(find.byTooltip(status), findsOneWidget);
+        await mouse.moveTo(tester.getCenter(find.byIcon(Icons.psychology_outlined)));
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(find.text(status, findRichText: true), findsOneWidget);
+        await mouse.moveTo(Offset.zero);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
   test('English chat bylines preserve custom module and assistant names', () {
     final previous = uiLanguage.value;
     uiLanguage.value = 'en';

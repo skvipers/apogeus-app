@@ -120,8 +120,29 @@ ChatSource messageSource(Map message, String assistantName) {
 }
 
 class ChatAuthor extends StatelessWidget {
-  const ChatAuthor(this.source, {super.key});
+  const ChatAuthor(this.source, {super.key, this.metadata});
   final ChatSource source;
+  final Object? metadata;
+
+  IconData get _badge {
+    if (source.status == 'Система') return Icons.settings_outlined;
+    // Older cached messages have a display label but no module ID.
+    final module = switch (metadata) {
+      {'module_id': final String id} => id,
+      {'label': final String label} => label,
+      null => source.author,
+      _ => null,
+    };
+    return switch (module) {
+      'nanobrain' || 'Nano Brain' => Icons.psychology_outlined,
+      'initiative' || 'Планер' || 'Инициатива' => Icons.event_note_outlined,
+      'reminders' || 'Напоминания' => Icons.notifications_active_outlined,
+      'briefing' || 'Утренняя сводка' => Icons.wb_sunny_outlined,
+      'projects' || 'Проекты' => Icons.folder_special_outlined,
+      'architect' || 'Архитектор' => Icons.architecture_outlined,
+      _ => source.isAssistant ? Icons.bolt_outlined : Icons.extension_outlined,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -133,10 +154,15 @@ class ChatAuthor extends StatelessWidget {
         if (source.isAssistant) const OmiAvatar(height: 22),
         Text(source.author, style: theme.textTheme.labelLarge),
         if (source.status case final status?)
-          Text(uiText(status),
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              )),
+          Tooltip(
+            message: uiText(status),
+            excludeFromSemantics: true,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(_badge, size: 16, color: theme.colorScheme.onSurfaceVariant,
+                  semanticLabel: uiText(status)),
+            ),
+          ),
       ],
     );
   }

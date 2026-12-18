@@ -5,6 +5,50 @@ import 'ui_strings.dart';
 
 typedef CardItem = ({String id, String label, bool enabled});
 
+/// Only bundled icons are accepted. Pin text is a snapshot of the same revision.
+class CardStrip {
+  const CardStrip(this.icon, this.title, this.detail);
+  final IconData icon;
+  final String title, detail;
+  static const icons = {
+    'chart': Icons.show_chart_rounded,
+    'weather': Icons.wb_sunny_outlined,
+    'cart': Icons.shopping_cart_outlined,
+    'backpack': Icons.backpack_outlined,
+    'checklist': Icons.checklist_rounded,
+    'map': Icons.map_outlined,
+    'calendar': Icons.calendar_month_outlined,
+    'clock': Icons.schedule_outlined,
+    'game': Icons.sports_esports_outlined,
+    'book': Icons.menu_book_outlined,
+    'wallet': Icons.account_balance_wallet_outlined,
+    'heart': Icons.favorite_border_rounded,
+    'activity': Icons.monitor_heart_outlined,
+    'table': Icons.table_chart_outlined,
+    'pin': Icons.push_pin,
+  };
+  static final _pictograms = RegExp(
+      r'[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u200D\u20E3\u{1F3FB}-\u{1F3FF}]',
+      unicode: true);
+
+  factory CardStrip.fromCard(Map card) {
+    final compact = card['compact'];
+    String clean(String s) => s.replaceAll(_pictograms, '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    final title = [
+      if (compact is Map) compact['title'],
+      card['title'], card['text'], card['fallback'], card['id']
+    ].whereType<String>().map((s) => clean(s.split('\n').first)).where((s) => s.isNotEmpty).firstOrNull;
+    final detail = compact is Map ? compact['detail'] : null;
+    return CardStrip(
+      (compact is Map ? icons[compact['icon']] : null) ?? Icons.push_pin,
+      title ?? '…',
+      detail is String ? clean(detail) : '',
+    );
+  }
+
+  String get caption => detail.isEmpty ? title : '$title · $detail';
+}
+
 /// The renderer only interprets the server's public presentation of a state.
 class InteractiveCardView {
   const InteractiveCardView._(
@@ -12,13 +56,14 @@ class InteractiveCardView {
       this.revision,
       this.title,
       this.text,
+      this.story,
       this.fallback,
       this.grid,
       this.columns,
       this.items,
       this.blocks,
       this.input);
-  final String id, title, text, fallback;
+  final String id, title, text, story, fallback;
   final int revision, columns;
   final bool grid;
   final ({String label, int limit})? input;
@@ -73,11 +118,27 @@ class InteractiveCardView {
     };
     final blocks =
         raw['intro'] is String ? parseCardBlocks(raw['blocks']) : null;
+    final visible =
+        blocks != null && blocks.isNotEmpty ? raw['intro'] as String : body;
+    // Older servers only supply a combined caption. Never infer narration
+    // from line breaks or strip a partial match.
+    final prefix = raw['story'];
+    final story = prefix is String &&
+            prefix.trim().isNotEmpty &&
+            (visible == prefix || visible.startsWith('$prefix\n'))
+        ? prefix
+        : '';
+    final caption = story.isEmpty
+        ? visible
+        : visible == story
+            ? ''
+            : visible.substring(story.length + 1);
     return InteractiveCardView._(
         id,
         revision,
         title,
-        blocks != null && blocks.isNotEmpty ? raw['intro'] as String : body,
+        caption,
+        story,
         fallback as String? ?? '',
         layout == 'grid',
         columns,
@@ -103,7 +164,9 @@ class InteractiveChatCard extends StatelessWidget {
       required this.connected,
       required this.pending,
       required this.onChoose,
+      this.trailing,
       this.onSubmit});
+  final Widget? trailing;
   final InteractiveCardView view;
   final bool connected, pending;
   final ValueChanged<String> onChoose;
@@ -221,11 +284,14 @@ class InteractiveChatCard extends StatelessWidget {
         listenable: uiLanguage,
         builder: (context, _) =>
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (view.title.isNotEmpty)
-            Semantics(
+          if (view.title.isNotEmpty || trailing != null)
+            Row(children: [
+              Expanded(child: Semantics(
                 header: true,
                 child: Text(view.title,
-                    style: Theme.of(context).textTheme.titleMedium)),
+                    style: Theme.of(context).textTheme.titleMedium))),
+              if (trailing != null) trailing!,
+            ]),
           if (view.text.isNotEmpty)
             Padding(
                 padding: const EdgeInsets.only(top: 4), child: Text(view.text)),

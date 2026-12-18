@@ -1,4 +1,5 @@
 import 'ui_strings.dart';
+import 'permission_ui.dart';
 import 'appearance.dart';
 import 'dart:convert';
 import 'dart:async';
@@ -41,6 +42,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     'Устройства',
     'Приложение',
     'Мессенджеры',
+    'Разрешения',
   ];
   static const sectionIcons = [
     Icons.face_outlined,
@@ -51,6 +53,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     Icons.devices_outlined,
     Icons.tune_outlined,
     Icons.forum_outlined,
+    Icons.shield_outlined,
   ];
   late final api = widget.api ?? ChatApi();
   late final appearance = widget.appearance ?? Appearance.current;
@@ -209,7 +212,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
       saved = null;
     });
     // Keep an edited personality form when browsing independent sections.
-    if (i == 3 || i == 6 || i == 7) {
+    if (i == 3 || i == 6 || i == 7 || i == 8) {
       generation++;
       loading = false;
       if (i == 6) loadThemes();
@@ -1343,7 +1346,9 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     final narrowScreen = MediaQuery.sizeOf(context).width < 600;
     final collapseDesktopPrefs = _isMobilePlatform || narrowScreen;
     final bodyChildren = <Widget>[
-      if (section == 7)
+      if (section == 8)
+        PermissionsPanel(api: api, active: widget.active)
+      else if (section == 7)
         MessengerSettingsPanel(api: api)
       else if (section == 3)
         ModelsSettingsPanel(api: api)
@@ -1651,7 +1656,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
 
   Widget _buildSettings(BuildContext context, {required bool wide}) {
     final cs = Theme.of(context).colorScheme;
-    final refresh = section == 3 || section == 6 || section == 7
+    final refresh = section == 3 || section == 6 || section == 7 || section == 8
         ? null
         : IconButton(
             tooltip: uiText("Обновить"),
@@ -1663,7 +1668,7 @@ class _OwnerSettingsState extends State<OwnerSettings> {
     final menu = ListView(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       children: [
-        for (final i in const [0, 1, 2, 3, 7, 4, 5, 6])
+        for (final i in const [0, 1, 2, 3, 7, 8, 4, 5, 6])
           ListTile(
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),

@@ -1779,7 +1779,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           Row(children: [
             Expanded(
               child: Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                ChatAuthor(source),
+                ChatAuthor(source, metadata: msg['source']),
                 if (origin is String && origin.isNotEmpty && origin != 'core')
                   Text('· $origin', style: Theme.of(context).textTheme.labelSmall),
               ]),

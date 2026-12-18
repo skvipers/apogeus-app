@@ -768,6 +768,7 @@ class MusicSession extends ChangeNotifier {
 }
 
 class MusicPanel extends StatelessWidget {
+  static const compactHeight = 48.0;
   const MusicPanel(
       {super.key,
       required this.session,
@@ -980,7 +981,7 @@ class MusicPanel extends StatelessWidget {
         if (compact) {
           return Material(
               color: scheme.surfaceContainerHigh,
-              child: Row(children: [
+              child: SizedBox(height: compactHeight, child: Row(children: [
                 const SizedBox(width: 12),
                 Icon(Icons.album, color: blue),
                 const SizedBox(width: 8),
@@ -1002,7 +1003,7 @@ class MusicPanel extends StatelessWidget {
                 transport,
                 control(
                     Icons.close, uiText("Остановить"), remote ? s.stopSpotify : s.stop)
-              ]));
+              ])));
         }
         final controls =
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

@@ -146,6 +146,18 @@ class ChatStore {
     }
     if (replace || !messages.containsKey(message['id'])) {
       messages[message['id']] = message;
+      if (message['role'] == 'assistant') {
+        for (final pin in (s['pins'] as Json?)?.values.whereType<Json>() ?? const <Json>[]) {
+          if (pin['message'] != message['id']) continue;
+          final old = pin['card'];
+          for (final card in (message['cards'] as List? ?? const []).whereType<Map>()) {
+            if (card['type'] == 'interactive' && card['id'] == old['id'] &&
+                card['revision'] is int && card['revision'] >= old['revision']) {
+              pin['card'] = card;
+            }
+          }
+        }
+      }
     }
     final key = message['client_key'];
     if (message['role'] == 'owner' && key != null) s['queue'].remove(key);
@@ -156,7 +168,7 @@ class ChatStore {
         s['before'] = snap['next_before'];
         s['name'] = snap['settings']['effective_assistant_name'];
         s['messages'] = <String, dynamic>{};
-        s['actions'] = {for (final a in snap['actions']) a['id']: a};
+        s['actions'] = <String, dynamic>{for (final a in snap['actions']) a['id']: a};
         for (final m in snap['messages']) {
           accept(s, m);
         }

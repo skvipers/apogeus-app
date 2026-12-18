@@ -64,6 +64,12 @@ class SettingsApi extends ChatApi {
   }
 }
 
+class PermissionSettingsApi extends SettingsApi {
+  @override
+  Future<Json> get(String path) async => path == 'permissions'
+      ? {'saved': [], 'history': [], 'revoked': []} : super.get(path);
+}
+
 class CinemaSettingsApi extends SettingsApi {
   CinemaSettingsApi(bool configured) {
     settings['modules'] = [
@@ -101,6 +107,27 @@ class MessengerApi extends SettingsApi {
 }
 
 void main() {
+  for (final width in [380.0, 1300.0]) {
+    testWidgets('open permissions from settings at $width', (tester) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = PermissionSettingsApi();
+      addTearDown(api.client.close);
+      uiLanguage.value = width > 1000 ? 'en' : 'ru';
+      addTearDown(() => uiLanguage.value = 'ru');
+      await tester.pumpWidget(MaterialApp(
+        theme: Appearance.current.build(width > 1000 ? Brightness.dark : Brightness.light),
+        home: Scaffold(body: OwnerSettings(active: true, api: api)),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(uiText('Разрешения')));
+      await tester.pumpAndSettle();
+      expect(find.text(uiText('Журнал разрешений')), findsOneWidget);
+      expect(find.text(uiText('Нет сохранённых разрешений')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final brightness in Brightness.values) {
     for (final width in [380.0, 1400.0]) {
       testWidgets('write-only cinema key at $width in ${brightness.name}', (tester) async {

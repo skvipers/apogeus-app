@@ -17,6 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'chat_message_text.dart';
 import 'interactive_card.dart';
+import 'permission_ui.dart';
 import 'chat_markers.dart';
 import 'app_prefs.dart';
 import 'chat_api.dart';
@@ -444,25 +445,178 @@ class _ChatState extends State<ChatScreen> {
     return true;
   }
 
+  final _pinContexts = <String, BuildContext>{};
+  Set<String> _hiddenPins = {};
+  String? _selectedPin;
+  VoidCallback? _updateDialog;
+  Json get _pins => accessDenied ? const {} : state['pins'] as Json? ?? const {};
+
   void _musicLayout() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final card =
-          _musicCardKey.currentContext?.findRenderObject() as RenderBox?;
-      final view =
-          _musicViewport.currentContext?.findRenderObject() as RenderBox?;
-      bool hidden = false;
-      if (music.card != null && view != null && view.hasSize) {
-        final y = view.localToGlobal(Offset.zero).dy;
-        final top = card != null && card.hasSize
-            ? card.localToGlobal(Offset.zero).dy
-            : null;
-        hidden = top == null ||
-            top + card!.size.height <= y ||
-            top >= y + view.size.height;
+      final view = _musicViewport.currentContext?.findRenderObject() as RenderBox?;
+      if (view == null || !view.hasSize) return;
+      final y = view.localToGlobal(Offset.zero).dy;
+      bool outside(BuildContext? ctx) {
+        if (ctx == null || !ctx.mounted) return true;
+        final box = ctx.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached || !box.hasSize) return true;
+        final top = box.localToGlobal(Offset.zero).dy;
+        return top + box.size.height <= y || top >= y + view.size.height;
       }
-      if (_miniPlayer != hidden) setState(() => _miniPlayer = hidden);
+
+      final mini = music.card != null && outside(_musicCardKey.currentContext);
+      _pinContexts.removeWhere((k, ctx) => !ctx.mounted || !_pins.containsKey(k));
+      final hidden = _pins.keys.where((k) => outside(_pinContexts[k])).toSet();
+      if (_miniPlayer != mini || !setEquals(_hiddenPins, hidden)) {
+        setState(() {
+          _miniPlayer = mini;
+          _hiddenPins = hidden;
+        });
+      }
     });
+  }
+
+  bool get _cardOnline =>
+      online && !accessDenied && api.sessionCurrent && state['session']?['role'] == 'owner';
+
+  void _togglePin(String key, String mid, Map raw) {
+    store!.edit((s) {
+      final pins = s['pins'] ??= <String, dynamic>{};
+      if (pins.remove(key) == null) {
+        pins[key] = <String, dynamic>{'message': mid, 'card': raw};
+      }
+    });
+    setState(() => _selectedPin = key);
+  }
+
+  Widget _cardControls(String mid, Map raw, InteractiveCardView view, String key,
+      {bool compact = false}) {
+    final pinned = _pins.containsKey(key);
+    final busy = _pendingCards.contains((store?.active, mid, view.id));
+    final stamp = raw['updated_at'];
+    var label = uiText('Обновить данные');
+    if (stamp is int && stamp > 0 && stamp < 8640000000000) {
+      final date = DateTime.fromMillisecondsSinceEpoch(stamp * 1000);
+      final locale = MaterialLocalizations.of(context);
+      label +=
+          '\n${uiText("Обновлено")} ${locale.formatShortDate(date)} ${TimeOfDay.fromDateTime(date).format(context)}';
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (raw['refreshable'] == true)
+        IconButton(
+            tooltip: label,
+            icon: busy
+                ? const SizedBox.square(
+                    dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh),
+            onPressed:
+                !_cardOnline || busy ? null : () => _chooseCardItem(mid, view, '', refresh: true)),
+      IconButton(
+          tooltip: uiText(pinned ? 'Снять закрепление' : 'Закрепить карточку'),
+          icon: Icon(
+              compact
+                  ? Icons.close
+                  : pinned
+                      ? Icons.push_pin
+                      : Icons.push_pin_outlined,
+              color: pinned && !compact ? Theme.of(context).colorScheme.primary : null),
+          onPressed: () => _togglePin(key, mid, raw)),
+    ]);
+  }
+
+  Widget _cardPanel(String mid, Map raw, InteractiveCardView view, {bool dialog = false}) {
+    final key = jsonEncode([store?.active, mid, view.id]);
+    // Keep the same element when pinning so a partially typed answer survives.
+    return Builder(builder: (ctx) {
+      if (!dialog && _pins.containsKey(key)) _pinContexts[key] = ctx;
+      return InteractiveChatCard(
+          view: view,
+          connected: _cardOnline,
+          trailing: dialog || accessDenied ? null : _cardControls(mid, raw, view, key),
+          pending: _pendingCards.contains((store?.active, mid, view.id)),
+          onChoose: (itemId) => _chooseCardItem(mid, view, itemId),
+          onSubmit: (value) => _chooseCardItem(mid, view, value, input: true));
+    });
+  }
+
+  Future<void> _openPin(String key) async {
+    final account = store?.active;
+    await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, update) {
+              _updateDialog = () {
+                if (ctx.mounted) update(() {});
+              };
+              final pin = mounted && store?.active == account ? _pins[key] : null;
+              final view = pin == null ? null : InteractiveCardView.parse(pin['card']);
+              return Dialog(
+                  child: SizedBox(
+                      width: 560,
+                      child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            Align(
+                                alignment: Alignment.centerRight,
+                                child: CloseButton(onPressed: () => Navigator.pop(ctx))),
+                            if (view != null)
+                              _cardPanel(pin['message'], pin['card'], view, dialog: true),
+                          ]))));
+            }));
+    _updateDialog = null;
+  }
+
+  Widget _pinBar() {
+    final keys = _pins.keys.where(_hiddenPins.contains).toList();
+    if (keys.isEmpty) return const SizedBox.shrink();
+    final key = keys.contains(_selectedPin) ? _selectedPin! : keys.last;
+    final pin = _pins[key];
+    final raw = pin['card'];
+    final view = InteractiveCardView.parse(raw);
+    if (view == null) return const SizedBox.shrink();
+    final choices = {for (final k in keys) k: CardStrip.fromCard(_pins[k]['card'])};
+    final strip = choices[key]!;
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+        color: scheme.surfaceContainerHigh,
+        child: SizedBox(
+            key: const ValueKey('pinned-card-strip'),
+            height: MusicPanel.compactHeight,
+            child: Row(children: [
+              if (keys.length > 1)
+                PopupMenuButton<String>(
+                    tooltip: uiText('Закреплённые карточки'),
+                    icon: Badge.count(count: keys.length, child: Icon(strip.icon, color: scheme.primary)),
+                    initialValue: key,
+                    onSelected: (k) => setState(() => _selectedPin = k),
+                    itemBuilder: (_) => [
+                          for (final k in keys)
+                            PopupMenuItem(
+                                value: k,
+                                child: Row(children: [
+                                  Icon(choices[k]!.icon, size: 20, color: scheme.primary),
+                                  const SizedBox(width: 10),
+                                  Flexible(child: Text(choices[k]!.caption,
+                                      maxLines: 2, overflow: TextOverflow.ellipsis)),
+                                ]))
+                        ])
+              else
+                Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Icon(strip.icon, color: scheme.primary)),
+              Expanded(
+                  child: TextButton(
+                      onPressed: () => _openPin(key),
+                      child: Tooltip(
+                        message: strip.caption,
+                        child: Text.rich(TextSpan(children: [
+                          TextSpan(text: strip.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          if (strip.detail.isNotEmpty)
+                            TextSpan(text: ' · ${strip.detail}', style: TextStyle(color: scheme.onSurface)),
+                        ]), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ))),
+              _cardControls(pin['message'], raw, view, key, compact: true),
+            ])));
   }
 
   void _musicChanged() {
@@ -1188,15 +1342,14 @@ class _ChatState extends State<ChatScreen> {
   bool get _isMobilePlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
-  Future<void> _chooseCardItem(String messageId, InteractiveCardView card, String itemId, {bool input = false}) async {
+  Future<void> _chooseCardItem(String messageId, InteractiveCardView card, String itemId, {bool input = false, bool refresh = false}) async {
     final account = store?.active;
     final busyKey = (account, messageId, card.id);
-    if (!online || accessDenied || !api.sessionCurrent || state['session']?['role'] != 'owner' ||
-        account == null || !_pendingCards.add(busyKey)) return;
+    if (!_cardOnline || account == null || !_pendingCards.add(busyKey)) return;
     setState(() {});
     final path = 'messages/${Uri.encodeComponent(messageId)}';
     final id = sha256.convert(utf8.encode(jsonEncode(
-        ['card-action', account, messageId, card.id, card.revision, if (input) 'input', itemId]))).toString();
+        ['card-action', account, messageId, card.id, card.revision, if (refresh) api.key(), if (input) 'input', itemId]))).toString();
     bool current() => mounted && store?.active == account && !accessDenied && api.sessionCurrent;
     void accept(Json reply, {bool acknowledged = false}) {
       if (!current()) return;
@@ -1217,8 +1370,13 @@ class _ChatState extends State<ChatScreen> {
     }
     try {
       final reply = await api.write('$path/card-action', {
-        'card_id': card.id, 'revision': card.revision, if (input) 'value': itemId else 'item_id': itemId,
+        'card_id': card.id, 'revision': card.revision, if (refresh) 'refresh': true else if (input) 'value': itemId else 'item_id': itemId,
       }, id: id);
+      if (refresh && reply['confirmation'] is String && current()) {
+        notice(uiText('Подтвердите обновление в чате.'));
+        if (_musicScroll.hasClients) _musicScroll.jumpTo(0);
+        return;
+      }
       accept(reply, acknowledged: true);
     } catch (e) {
       if (!current()) return;
@@ -1240,6 +1398,8 @@ class _ChatState extends State<ChatScreen> {
             .where((c) => c['type'] == 'interactive' && c['id'] == card.id).firstOrNull;
         if (e is ApiFailure && e.code == 'card_input_invalid') {
           notice(uiText('Проверьте ответ в поле карточки.'));
+        } else if (refresh) {
+          notice(uiText('Не удалось обновить карточку. Повторите действие.'));
         } else if (e is ApiFailure && (e.code == 'card_stale' || e.code == 'card_move_invalid')) {
           notice(uiText('Ход устарел. Проверьте текущее состояние карточки.'));
         } else if (e is ApiFailure && e.code == 'card_busy') {
@@ -1876,6 +2036,10 @@ class _ChatState extends State<ChatScreen> {
         : (text: stripped.text, notes: const <String>[]);
     final unsupported = cardPayloads.length > interactive.length;
     var displayText = unsupported ? prose : extracted.text;
+    final approvals = messageApprovals(m, actions);
+    if (approvals.length == 1 && isPermissionFallback(displayText, approvals.single)) {
+      displayText = '';
+    }
     if (displayText.isEmpty && cardPayloads.isNotEmpty && interactive.isEmpty) {
       displayText = cardPayloads.map((c) => c['fallback'] is String ? c['fallback'] :
           [c['title'], c['text']].whereType<String>().join('\n')).join('\n');
@@ -1899,10 +2063,7 @@ class _ChatState extends State<ChatScreen> {
         Padding(
           key: ValueKey((store?.active, m['id'], view.id)),
           padding: const EdgeInsets.only(top: 6),
-          child: InteractiveChatCard(view: view, connected: online && !accessDenied && api.sessionCurrent && state['session']?['role'] == 'owner',
-            pending: _pendingCards.contains((store?.active, m['id'], view.id)),
-            onChoose: (itemId) => _chooseCardItem(m['id'], view, itemId),
-            onSubmit: (value) => _chooseCardItem(m['id'], view, value, input: true)),
+          child: _cardPanel(m['id'], cardPayloads.firstWhere((c) => c['id'] == view.id), view),
         ),
       for (final record in records) FirstContactRecord(card: record, api: api),
       for (final card in rawCards.whereType<Map>())
@@ -2025,6 +2186,12 @@ class _ChatState extends State<ChatScreen> {
           displayText == r['text'] || displayText == r['title'] || displayText == "${r['title']}\n${r['text']}"))
         if (unsupported) SelectableText(displayText)
         else ChatMessageText(displayText, useChatMarkers: m['role'] == 'assistant' || m['role'] == 'system'),
+      for (final view in interactive)
+        if (view.story.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(view.story),
+          ),
       if (!owner && player?['guide'] is List)
         ..._guideTranscript(m['id'], player!['guide']),
     ];
@@ -2061,7 +2228,7 @@ class _ChatState extends State<ChatScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(children: [
-                      Expanded(child: ChatAuthor(source)),
+                      Expanded(child: ChatAuthor(source, metadata: m['source'])),
                       if (ownerStatus != null) ...[
                         Text(
                           ownerStatus,
@@ -2166,36 +2333,14 @@ class _ChatState extends State<ChatScreen> {
                           ),
                         ]),
                       ),
-                    for (final id in m['action_ids'])
-                      if (actions[id] case final a?) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                            uiText("{0} · {1} · до {2}", [a['description'], a['risk'], a['expires_at']])),
-                        if (a['state'] == 'pending')
-                          Wrap(children: [
-                            for (final choice in a['choices'])
-                              TextButton(
-                                  onPressed:
-                                      online && !queued('actions/$id/decision')
-                                          ? () => mutate('actions/$id/decision',
-                                              {'choice': choice})
-                                          : null,
-                                  child: Text({
-                                        'once': uiText("Один раз"),
-                                        'always': uiText("Всегда"),
-                                        'cancel': uiText("Отмена")
-                                      }[choice] ??
-                                      choice))
-                          ])
-                        else
-                          Text({
-                                'approved': uiText("Подтверждено"),
-                                'expired': uiText("Срок истёк"),
-                                'cancelled': uiText("Отменено")
-                              }[a['state']] ??
-                              uiText("Ошибка")),
-                      ] else
-                        Text(uiText("Запрос подтверждения")),
+                    for (final a in approvals)
+                      PermissionPrompt(
+                        key: ValueKey(a['id']),
+                        action: a,
+                        onDecision: online && !accessDenied && !queued('actions/${a['id']}/decision')
+                            ? (choice) => mutate('actions/${a['id']}/decision', {'choice': choice})
+                            : null,
+                      ),
                     if (inlineButtons != null) inlineButtons,
                     if (m['assistant_reaction'] case final String emoji)
                       Tooltip(message: uiText("Реакция: {0}", [name]), child: Chip(
@@ -2220,7 +2365,10 @@ class _ChatState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (music.card != null) _musicLayout();
+    if (music.card != null || _pins.isNotEmpty || _hiddenPins.isNotEmpty) _musicLayout();
+    if (_updateDialog != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateDialog?.call());
+    }
     final rows = messages.values.toList()
       ..sort((a, b) => (b['seq'] as int).compareTo(a['seq']));
     final richIndexes = <String, int>{};
@@ -2323,6 +2471,7 @@ class _ChatState extends State<ChatScreen> {
       const SnowHeader(),
       if (_miniPlayer && music.card != null)
         MusicPanel(session: music, id: music.card!, tracks: music.queue, compact: true),
+      _pinBar(),
       Expanded(
           key:_musicViewport,
           child: !showSetup && rows.isEmpty && local.isEmpty
